@@ -79,6 +79,9 @@ APP_PORT = int(env("SIDEKICK_APP_PORT", "7790"))
 LEGACY_PORT = int(env("SIDEKICK_LEGACY_PORT", "7781"))  # 0 disables
 # "Open 20 in Chrome" on the LinkedIn connect list opens profiles in this Mac browser.
 TABS_BROWSER = env("SIDEKICK_TABS_BROWSER", "Google Chrome")
+# Another account's LinkedIn mail forwarded into this inbox: "k1:kshetez@x.com, a2:jai@y.com".
+LI_ACCEPT_FORWARDED = {m.group(2).lower(): m.group(1).lower() for m in
+                       re.finditer(r"(\w+)\s*:\s*([^\s,]+@[^\s,]+)", env("LI_ACCEPT_FORWARDED"))}
 PUBLIC_URL = env("SIDEKICK_PUBLIC_URL").rstrip("/")
 DATA_DIR = env("SIDEKICK_DATA_DIR") or os.path.join(HERE, "data")
 # Files a lead carries (report PDFs). Put there by Cowork; the app only reads them.
@@ -1009,39 +1012,46 @@ def accept_check(trigger="timer"):
             err = None
         except Exception as e:      # wrong password, no network: shown in the app
             found, checked, mark, err = [], [], aw.get("uid_mark"), "%s: %s" % (type(e).__name__, e)
-        with LOCK:
-            # The emails come to this device's own account's inbox, so only its
-            # people can match (a name alike under another account is someone else).
-            requested = [{"id": l["id"], "name": l.get("name") or "", "slug": linkedin_slug(l.get("profile_url"))}
-                         for l in load_dm_leads()
-                         if l.get("channel") == "linkedin" and lead_kind(l) == "connect" and l.get("status") == "requested"
-                         and lead_sender(l) == SHEET_SENDER]
-        hits = accept_watch.match(found, requested)
-        # "X messaged you": a Requested person who writes has accepted; someone in
-        # Sent who writes after his message has replied (the email never has the text).
+        # The emails come to this device's own account's inbox, so its people
+        # are matched; another account's LinkedIn mail forwarded here
+        # (LI_ACCEPT_FORWARDED, its To: still says that account's address) is
+        # matched only against that account's people. A name alike under
+        # another account is someone else.
         with LOCK:
             leads_now = load_dm_leads()
-        by_slug = {}
-        for l in leads_now:
-            sl = (linkedin_slug(l.get("profile_url")) or "").lower()
-            if l.get("channel") == "linkedin" and sl and lead_sender(l) == SHEET_SENDER:
-                by_slug.setdefault(sl, l)
-        hit_ids = {h["id"] for h in hits}
-        replied = []
-        for ev in found:
-            if ev.get("type") != "messaged":
+        hits, replied = [], []
+        for acct in sorted({SHEET_SENDER} | set(LI_ACCEPT_FORWARDED.values())):
+            evs = [ev for ev in found if LI_ACCEPT_FORWARDED.get(ev.get("to") or "", SHEET_SENDER) == acct]
+            if not evs:
                 continue
-            for sl in ev.get("slugs") or []:
-                l = by_slug.get(sl)
-                if not l:
+            requested = [{"id": l["id"], "name": l.get("name") or "", "slug": linkedin_slug(l.get("profile_url"))}
+                         for l in leads_now
+                         if l.get("channel") == "linkedin" and lead_kind(l) == "connect" and l.get("status") == "requested"
+                         and lead_sender(l) == acct]
+            got = accept_watch.match(evs, requested)
+            # "X messaged you": a Requested person who writes has accepted; someone in
+            # Sent who writes after his message has replied (the email never has the text).
+            by_slug = {}
+            for l in leads_now:
+                sl = (linkedin_slug(l.get("profile_url")) or "").lower()
+                if l.get("channel") == "linkedin" and sl and lead_sender(l) == acct:
+                    by_slug.setdefault(sl, l)
+            hit_ids = {h["id"] for h in got}
+            for ev in evs:
+                if ev.get("type") != "messaged":
                     continue
-                if lead_kind(l) == "connect" and l.get("status") == "requested" and l["id"] not in hit_ids:
-                    hits.append({"id": l["id"], "name": l.get("name")})
-                    hit_ids.add(l["id"])
-                elif (lead_kind(l) == "message" and l.get("status") == "sent"
-                      and (ev.get("ts") or "") > (l.get("sent_ts") or "~")
-                      and l["id"] not in {r["id"] for r in replied}):
-                    replied.append({"id": l["id"], "name": l.get("name")})
+                for sl in ev.get("slugs") or []:
+                    l = by_slug.get(sl)
+                    if not l:
+                        continue
+                    if lead_kind(l) == "connect" and l.get("status") == "requested" and l["id"] not in hit_ids:
+                        got.append({"id": l["id"], "name": l.get("name")})
+                        hit_ids.add(l["id"])
+                    elif (lead_kind(l) == "message" and l.get("status") == "sent"
+                          and (ev.get("ts") or "") > (l.get("sent_ts") or "~")
+                          and l["id"] not in {r["id"] for r in replied}):
+                        replied.append({"id": l["id"], "name": l.get("name")})
+            hits += got
         moved = []
         for h in hits:
             code, _ = dm_update({"id": h["id"], "status": "accepted"})

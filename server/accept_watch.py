@@ -249,7 +249,7 @@ def fetch_acceptances(user, password, days=21, seen=(), timeout=30, after=None):
         found, checked = [], []
         heads = {}
         if uids:
-            typ, d = box.uid("FETCH", b",".join(uids), "(UID BODY.PEEK[HEADER.FIELDS (SUBJECT MESSAGE-ID DATE FROM)])")
+            typ, d = box.uid("FETCH", b",".join(uids), "(UID BODY.PEEK[HEADER.FIELDS (SUBJECT MESSAGE-ID DATE FROM TO)])")
             for part in (d or []) if typ == "OK" else []:
                 if isinstance(part, tuple):
                     m = re.search(rb"UID (\d+)", part[0])
@@ -276,6 +276,9 @@ def fetch_acceptances(user, password, days=21, seen=(), timeout=30, after=None):
                 a["headlines"] = headlines_of(msg)
                 a["headline"] = a["headlines"][0] if a.get("strict", True) and a["headlines"] else ""
             if a and a.get("slugs"):
+                # Who LinkedIn wrote to. Another account's mail can be forwarded
+                # into this inbox; its To: still names that account's address.
+                a["to"] = (email.utils.parseaddr(_decode(head.get("To")))[1] or "").lower()
                 dt = email.utils.parsedate_to_datetime(head.get("Date")) if head.get("Date") else None
                 a["ts"] = dt.astimezone().strftime("%Y-%m-%d %H:%M:%S") if dt else None
                 found.append(a)
