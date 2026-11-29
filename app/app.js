@@ -2436,19 +2436,12 @@ function statusChips(ch, mode) {
     row.append(el('button', { class: 'pill-chip find' + (busy ? ' busy' : ''), onclick: () => openFindSheet(ch),
       text: busy ? 'Finding…' : '+ Find more' }));
   }
-  if (ch === 'linkedin' && mode === 'connect') {
+  if (ch === 'linkedin') {
     row.append(el('button', { class: 'pill-chip accent', title: 'Open the next 20 profiles as tabs in Chrome on the Mac',
-      onclick: () => openTabsBatch(p.paused), text: 'Open 20 in Chrome' }));
+      onclick: () => openTabsBatch(mode, mode === 'connect' && p.paused), text: 'Open 20 in Chrome' }));
   }
   const nodes = [row];
-  if (ch === 'linkedin' && mode === 'connect' && dm.tabBatch) {
-    const left = dm.tabBatch.ids.filter((id) => (dm.leads.find((l) => l.id === id) || {}).status === 'ready');
-    if (left.length) {
-      nodes.push(el('div', { class: 'li-warn ok' }, 'Opened ' + dm.tabBatch.ids.length + ' in Chrome. Sent the requests? ',
-        el('button', { class: 'pill-chip accent', text: 'All ' + left.length + ' sent', onclick: () => markTabBatch(left) }),
-        ' ', el('button', { class: 'pill-chip', text: 'Clear', onclick: () => { dm.tabBatch = null; renderDm('linkedin'); } })));
-    } else dm.tabBatch = null;
-  }
+  if (ch === 'linkedin' && dm.tabBatch && dm.tabBatch.mode === mode) nodes.push(...tabBatchStrip(mode));
   if (p.paused) {
     nodes.push(el('div', { class: 'li-warn', text: "LinkedIn's weekly invitation limit. Connects are paused until " + dayName(s.connect_pause_until * 1000)
       + (s.connect_pause_sent_7d != null ? '. You had sent ' + s.connect_pause_sent_7d + ' requests in the 7 days before it hit.' : '.')
@@ -2473,21 +2466,31 @@ function statusChips(ch, mode) {
 }
 function liStatus(mode) { return statusChips('linkedin', mode); }
 
-/* "Open 20 in Chrome": the next 20 on To connect, in the order the list shows
- * them. A page can open only one tab per click, so the Mac server opens them,
- * 3 seconds apart. Then one tap marks them all requested. */
+/* "Open 20 in Chrome" on both LinkedIn lists: the next 20, in the order the
+ * list shows them. A page can open only one tab per click, so the Mac server
+ * opens them, 3 seconds apart, and only opens the links.
+ * Connect: then one tap marks them all requested.
+ * Message: a row per person with Copy and Sent, because each message is
+ * pasted by hand into their LinkedIn chat. */
+function inCampLi(l) { return !dm.camp.linkedin || l.campaign === dm.camp.linkedin; }
 function connectTodo() {
-  const ch = 'linkedin';
-  return dm.leads.filter((l) => l.channel === ch && kindOf(l) === 'connect' && l.status === 'ready' && !snoozed(l)
-    && (!dm.camp[ch] || l.campaign === dm.camp[ch])).sort(byTier);
+  return dm.leads.filter((l) => l.channel === 'linkedin' && kindOf(l) === 'connect' && l.status === 'ready' && !snoozed(l)
+    && inCampLi(l)).sort(byTier);
 }
-function openTabsBatch(paused) {
+/* Message list: only people whose message is written and checked (not "needs
+ * a message", not a buyer still waiting on a report), ICP first. */
+function messageTodo() {
+  return dm.leads.filter((l) => l.channel === 'linkedin' && kindOf(l) === 'message' && l.status === 'ready' && !snoozed(l)
+    && inCampLi(l) && hasMessage(l) && !l.needs_message && !l.needs_report && !l.writing_job)
+    .sort((x, y) => (isIcp(y) - isIcp(x)) || byTier(x, y));
+}
+function openTabsBatch(mode, paused) {
   const go = async () => {
-    const list = connectTodo().slice(0, 20);
-    if (!list.length) return toast('Nobody left to connect', true);
+    const list = (mode === 'connect' ? connectTodo() : messageTodo()).slice(0, 20);
+    if (!list.length) return toast(mode === 'connect' ? 'Nobody left to connect' : 'No written messages waiting', true);
     try {
       const r = await api('/api/dm/open-tabs', { ids: list.map((l) => l.id) });
-      dm.tabBatch = { ids: list.map((l) => l.id) };
+      dm.tabBatch = { mode, ids: list.map((l) => l.id) };
       renderDm('linkedin');
       toast('Opening ' + r.opened + ' tabs in ' + r.browser + ', about ' + Math.ceil(r.seconds / 60) + ' min');
     } catch (e) { toast(e.message, true); }
@@ -2495,16 +2498,51 @@ function openTabsBatch(paused) {
   if (paused) sheet("LinkedIn's weekly limit is on. Open 20 anyway?", [{ label: 'Open anyway', run: go }]);
   else go();
 }
-async function markTabBatch(ids) {
+function tabBatchStrip(mode) {
+  const left = dm.tabBatch.ids.map((id) => dm.leads.find((l) => l.id === id)).filter((l) => l && l.status === 'ready');
+  if (!left.length) { dm.tabBatch = null; return []; }
+  const clear = el('button', { class: 'pill-chip', text: 'Clear', onclick: () => { dm.tabBatch = null; renderDm('linkedin'); } });
+  if (mode === 'connect') {
+    return [el('div', { class: 'li-warn ok' }, 'Opened ' + dm.tabBatch.ids.length + ' in Chrome. Sent the requests? ',
+      el('button', { class: 'pill-chip accent', text: 'All ' + left.length + ' sent', onclick: () => markTabBatch(left, 'requested') }), ' ', clear)];
+  }
+  const box = el('div', { class: 'tab-batch' },
+    el('div', { class: 'tab-batch-head' }, el('span', { text: 'Opened ' + dm.tabBatch.ids.length + ' in Chrome. Copy, paste in their chat, then Sent.' }),
+      el('button', { class: 'pill-chip accent', text: 'All ' + left.length + ' sent', onclick: () => markTabBatch(left, 'sent') }), clear));
+  for (const l of left) {
+    const copied = getCopied(l.id);
+    box.append(el('div', { class: 'tab-batch-row' },
+      el('span', { class: 'tb-who' }, el('b', { text: l.name || 'LinkedIn lead' }), el('span', { class: 'muted', text: ' ' + (l.product || '') })),
+      el('button', { class: 'pill-chip' + (copied ? ' ok' : ''), text: copied ? 'Copied' : 'Copy', onclick: async () => {
+        const text = messageOf(l);
+        const ok = await copy(text);
+        setCopied(l.id, text, false);
+        toast(ok ? 'Copied the message for ' + (l.name || 'them') : 'Copy failed', !ok);
+        renderDm('linkedin');
+      } }),
+      el('button', { class: 'pill-chip accent', text: '✓ Sent', onclick: () => markOneSent(l) })));
+  }
+  return [box];
+}
+/* Sent with the text he copied from here (the writer learns from it); without
+ * a copy, it is marked sent and not learned from, like "Just mark sent". */
+function sentBody(l) {
+  const c = getCopied(l.id);
+  const text = c && String(c.text).trim();
+  return text ? { sent_text: text, sent_verbatim: text === baseMessage(l).trim(), sent_lines: linesLabel(l), sent_early: false }
+    : { sent_lines: linesLabel(l), sent_early: false };
+}
+function markOneSent(l) { dmStatus(l, 'sent', sentBody(l), 'Marked sent to ' + (l.name || ''), 'ready'); }
+async function markTabBatch(list, status) {
   let n = 0;
-  for (const id of ids) {
-    const l = dm.leads.find((x) => x.id === id);
+  for (const l of list) {
     if (!l || l.status !== 'ready') continue;
-    try { await dmSave(l, { status: 'requested' }, true); n++; } catch { /* keep going */ }
+    try { await dmSave(l, Object.assign({ status }, status === 'sent' ? sentBody(l) : {}), true); n++; } catch { /* keep going */ }
+    if (status === 'sent') clearCopied(l.id);
   }
   dm.tabBatch = null;
   buildDmDefaults(); renderDm('linkedin'); updateDmBadges();
-  toast(n + ' marked requested');
+  toast(n + (status === 'sent' ? ' marked sent' : ' marked requested'));
 }
 
 function dayName(ms) { return new Date(ms).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }); }

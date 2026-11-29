@@ -2091,11 +2091,53 @@ def agent_ask(job, body):
     return 200, {"ok": True, "research": rec}
 
 
+SITE_CHECK_MAX_AGE_H = 72
+
+
+def refresh_site_checks(ids):
+    """Read each lead's own site now (site_check.py) and keep it on the lead.
+
+    The writer used to judge fit and product facts from notes saved when the
+    lead was found, weeks earlier; wrong products and non-fits got messages.
+    A check newer than SITE_CHECK_MAX_AGE_H hours is reused.
+    """
+    import concurrent.futures as cf
+    import site_check
+    with LOCK:
+        todo = []
+        for l in load_dm_leads():
+            if l.get("id") not in ids:
+                continue
+            sc = l.get("site_check") or {}
+            try:
+                age_h = (datetime.now() - datetime.strptime(sc.get("checked", ""), "%Y-%m-%d %H:%M")).total_seconds() / 3600
+            except ValueError:
+                age_h = 1e9
+            if age_h > SITE_CHECK_MAX_AGE_H or sc.get("site") != (l.get("site") or ""):
+                todo.append((l["id"], l.get("site") or "", l.get("name") or "", l.get("product") or ""))
+    if not todo:
+        return 0
+    with cf.ThreadPoolExecutor(8) as ex:
+        got = dict(zip([t[0] for t in todo], ex.map(lambda t: site_check.check(t[1], t[2], t[3]), todo)))
+    with LOCK:  # the reads ran unlocked; re-read before saving
+        leads = load_dm_leads()
+        for l in leads:
+            if l.get("id") in got:
+                l["site_check"] = got[l["id"]]
+        save_dm_leads(leads)
+    return len(got)
+
+
 def dm_payload_for_write(job):
     ids = set(job["payload"].get("lead_ids") or [])
+    if not job["payload"].get("followup"):
+        try:
+            refresh_site_checks(ids)
+        except Exception as e:      # never block the writer on a site read
+            log("site check failed: %s" % e)
     keep = ("id", "channel", "campaign", "name", "handle", "profile_url", "product", "tagline", "site",
             "headline", "meta", "flag", "note", "icp", "tier", "fields", "reply_text", "context",
-            "fix_note", "previous_text", "research")
+            "fix_note", "previous_text", "research", "site_check")
     if job["payload"].get("followup"):
         keep = keep + ("sent_text", "sent_ts", "sent_lines", "bumps", "attachments")
     leads = []

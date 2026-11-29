@@ -604,3 +604,9 @@ button.ns-tile:disabled { opacity: .6; }
 .ns-result b { color: var(--warn); font-size: 13px; }
 .nb-list .ns-result { margin: 0 0 8px; }
 .sheet-note.warn { color: var(--warn); font-weight: 600; }
+/* "Open 20 in Chrome" on the Message list: one row per opened person */
+.tab-batch { border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px; margin-bottom: 10px; background: var(--surface); }
+.tab-batch-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 13px; color: var(--muted, inherit); margin-bottom: 4px; }
+.tab-batch-head span { flex: 1 1 200px; }
+.tab-batch-row { display: flex; align-items: center; gap: 6px; padding: 5px 0; border-top: 1px solid var(--line); }
+.tab-batch-row .tb-who { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
