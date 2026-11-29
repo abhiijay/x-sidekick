@@ -2489,7 +2489,12 @@ function openTabsBatch(mode, paused) {
     const list = (mode === 'connect' ? connectTodo() : messageTodo()).slice(0, 20);
     if (!list.length) return toast(mode === 'connect' ? 'Nobody left to connect' : 'No written messages waiting', true);
     try {
-      const r = await api('/api/dm/open-tabs', { ids: list.map((l) => l.id) });
+      // Message list: each chat opens with its message already typed in, and it
+      // counts as copied, so Sent learns the exact text that was in the box.
+      const body = mode === 'connect' ? { ids: list.map((l) => l.id) }
+        : { items: list.map((l) => ({ id: l.id, text: messageOf(l) })) };
+      if (mode !== 'connect') list.forEach((l) => setCopied(l.id, messageOf(l), false));
+      const r = await api('/api/dm/open-tabs', body);
       dm.tabBatch = { mode, ids: list.map((l) => l.id) };
       renderDm('linkedin');
       toast('Opening ' + r.opened + ' tabs in ' + r.browser + ', about ' + Math.ceil(r.seconds / 60) + ' min');
@@ -2507,7 +2512,7 @@ function tabBatchStrip(mode) {
       el('button', { class: 'pill-chip accent', text: 'All ' + left.length + ' sent', onclick: () => markTabBatch(left, 'requested') }), ' ', clear)];
   }
   const box = el('div', { class: 'tab-batch' },
-    el('div', { class: 'tab-batch-head' }, el('span', { text: 'Opened ' + dm.tabBatch.ids.length + ' in Chrome. Copy, paste in their chat, then Sent.' }),
+    el('div', { class: 'tab-batch-head' }, el('span', { text: 'Opened ' + dm.tabBatch.ids.length + ' chats in Chrome with the message typed in. Check it, press Send there, then Sent here.' }),
       el('button', { class: 'pill-chip accent', text: 'All ' + left.length + ' sent', onclick: () => markTabBatch(left, 'sent') }), clear));
   for (const l of left) {
     const copied = getCopied(l.id);

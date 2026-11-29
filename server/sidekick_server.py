@@ -1568,7 +1568,12 @@ def dm_open_tabs(body):
     A web page may open only one tab per click, so the Mac does it. Only
     opens the links: nothing is read or clicked on LinkedIn (ban risk).
     """
-    ids = [str(i) for i in (body.get("ids") or [])][:20]
+    # Message list: {"items": [{"id", "text"}]} opens a new LinkedIn chat with
+    # the message already in the box (LinkedIn's compose link takes recipient=
+    # the profile slug and body=). Nothing is sent; he presses Send.
+    texts = {str(it.get("id")): str(it.get("text") or "")[:DM_TEXT_MAX]
+             for it in (body.get("items") or []) if isinstance(it, dict) and it.get("id")}
+    ids = ([str(i) for i in (body.get("ids") or [])] or list(texts))[:20]
     if not ids:
         return 400, {"error": "ids required"}
     if sys.platform != "darwin":
@@ -1578,8 +1583,15 @@ def dm_open_tabs(body):
     urls = []
     for i in ids:
         u = str((by_id.get(i) or {}).get("profile_url") or "")
-        if re.match(r"^https://(www\.)?linkedin\.com/in/[^\s\"']+$", u):
-            urls.append(u)
+        if not re.match(r"^https://(www\.)?linkedin\.com/in/[^\s\"']+$", u):
+            continue
+        if texts.get(i, "").strip():
+            slug = linkedin_slug(u)
+            if not slug:
+                continue
+            u = ("https://www.linkedin.com/messaging/compose/?recipient=" + urllib.parse.quote(slug, safe="")
+                 + "&body=" + urllib.parse.quote(texts[i], safe=""))
+        urls.append(u)
     if not urls:
         return 400, {"error": "no LinkedIn profile links in those ids"}
 
