@@ -2436,7 +2436,19 @@ function statusChips(ch, mode) {
     row.append(el('button', { class: 'pill-chip find' + (busy ? ' busy' : ''), onclick: () => openFindSheet(ch),
       text: busy ? 'Finding…' : '+ Find more' }));
   }
+  if (ch === 'linkedin' && mode === 'connect') {
+    row.append(el('button', { class: 'pill-chip accent', title: 'Open the next 20 profiles as tabs in Chrome on the Mac',
+      onclick: () => openTabsBatch(p.paused), text: 'Open 20 in Chrome' }));
+  }
   const nodes = [row];
+  if (ch === 'linkedin' && mode === 'connect' && dm.tabBatch) {
+    const left = dm.tabBatch.ids.filter((id) => (dm.leads.find((l) => l.id === id) || {}).status === 'ready');
+    if (left.length) {
+      nodes.push(el('div', { class: 'li-warn ok' }, 'Opened ' + dm.tabBatch.ids.length + ' in Chrome. Sent the requests? ',
+        el('button', { class: 'pill-chip accent', text: 'All ' + left.length + ' sent', onclick: () => markTabBatch(left) }),
+        ' ', el('button', { class: 'pill-chip', text: 'Clear', onclick: () => { dm.tabBatch = null; renderDm('linkedin'); } })));
+    } else dm.tabBatch = null;
+  }
   if (p.paused) {
     nodes.push(el('div', { class: 'li-warn', text: "LinkedIn's weekly invitation limit. Connects are paused until " + dayName(s.connect_pause_until * 1000)
       + (s.connect_pause_sent_7d != null ? '. You had sent ' + s.connect_pause_sent_7d + ' requests in the 7 days before it hit.' : '.')
@@ -2460,6 +2472,40 @@ function statusChips(ch, mode) {
   return nodes;
 }
 function liStatus(mode) { return statusChips('linkedin', mode); }
+
+/* "Open 20 in Chrome": the next 20 on To connect, in the order the list shows
+ * them. A page can open only one tab per click, so the Mac server opens them,
+ * 3 seconds apart. Then one tap marks them all requested. */
+function connectTodo() {
+  const ch = 'linkedin';
+  return dm.leads.filter((l) => l.channel === ch && kindOf(l) === 'connect' && l.status === 'ready' && !snoozed(l)
+    && (!dm.camp[ch] || l.campaign === dm.camp[ch])).sort(byTier);
+}
+function openTabsBatch(paused) {
+  const go = async () => {
+    const list = connectTodo().slice(0, 20);
+    if (!list.length) return toast('Nobody left to connect', true);
+    try {
+      const r = await api('/api/dm/open-tabs', { ids: list.map((l) => l.id) });
+      dm.tabBatch = { ids: list.map((l) => l.id) };
+      renderDm('linkedin');
+      toast('Opening ' + r.opened + ' tabs in ' + r.browser + ', about ' + Math.ceil(r.seconds / 60) + ' min');
+    } catch (e) { toast(e.message, true); }
+  };
+  if (paused) sheet("LinkedIn's weekly limit is on. Open 20 anyway?", [{ label: 'Open anyway', run: go }]);
+  else go();
+}
+async function markTabBatch(ids) {
+  let n = 0;
+  for (const id of ids) {
+    const l = dm.leads.find((x) => x.id === id);
+    if (!l || l.status !== 'ready') continue;
+    try { await dmSave(l, { status: 'requested' }, true); n++; } catch { /* keep going */ }
+  }
+  dm.tabBatch = null;
+  buildDmDefaults(); renderDm('linkedin'); updateDmBadges();
+  toast(n + ' marked requested');
+}
 
 function dayName(ms) { return new Date(ms).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }); }
 /* LinkedIn said "you've reached the weekly invitation limit". He reports it

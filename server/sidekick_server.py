@@ -77,6 +77,8 @@ def env(name, default=""):
 APP_PASSWORD = env("SIDEKICK_APP_PASSWORD")
 APP_PORT = int(env("SIDEKICK_APP_PORT", "7790"))
 LEGACY_PORT = int(env("SIDEKICK_LEGACY_PORT", "7781"))  # 0 disables
+# "Open 20 in Chrome" on the LinkedIn connect list opens profiles in this Mac browser.
+TABS_BROWSER = env("SIDEKICK_TABS_BROWSER", "Google Chrome")
 PUBLIC_URL = env("SIDEKICK_PUBLIC_URL").rstrip("/")
 DATA_DIR = env("SIDEKICK_DATA_DIR") or os.path.join(HERE, "data")
 # Files a lead carries (report PDFs). Put there by Cowork; the app only reads them.
@@ -1548,6 +1550,36 @@ def dm_update(body):
         stats = dm_stats(leads, load_dm_state())
     PEER_WAKE.set()
     return 200, {"ok": True, "lead": lead, "stats": stats}
+
+
+def dm_open_tabs(body):
+    """Open up to 20 connect profiles as plain tabs in the Mac browser, 3 s apart.
+
+    A web page may open only one tab per click, so the Mac does it. Only
+    opens the links: nothing is read or clicked on LinkedIn (ban risk).
+    """
+    ids = [str(i) for i in (body.get("ids") or [])][:20]
+    if not ids:
+        return 400, {"error": "ids required"}
+    if sys.platform != "darwin":
+        return 400, {"error": "Opening tabs works only when the server runs on a Mac"}
+    with LOCK:
+        by_id = {l.get("id"): l for l in load_dm_leads()}
+    urls = []
+    for i in ids:
+        u = str((by_id.get(i) or {}).get("profile_url") or "")
+        if re.match(r"^https://(www\.)?linkedin\.com/in/[^\s\"']+$", u):
+            urls.append(u)
+    if not urls:
+        return 400, {"error": "no LinkedIn profile links in those ids"}
+
+    def run():
+        import subprocess
+        for u in urls:
+            subprocess.run(["open", "-a", TABS_BROWSER, u], check=False)
+            time.sleep(3)
+    threading.Thread(target=run, daemon=True).start()
+    return 200, {"opened": len(urls), "browser": TABS_BROWSER, "seconds": 3 * len(urls)}
 
 
 def dm_failed(body):
@@ -4825,6 +4857,8 @@ class AppHandler(BaseHandler):
                     return self._json(*outreach_update(body))
             if path == "/api/dm/update":
                 return self._json(*dm_update(body))
+            if path == "/api/dm/open-tabs":
+                return self._json(*dm_open_tabs(body))
             if path == "/api/dm/failed":
                 return self._json(*dm_failed(body))
             if path == "/api/sync/get":
