@@ -1435,6 +1435,7 @@ function takeDm(d) {
   dm.sender = d.sender || 'a1';
   dm.accounts = d.accounts || [];
   dm.home = d.home_account || '';
+  dm.tabsBrowser = (d.tabs_browser || 'Google Chrome').replace(/^Google |\s*Browser$/g, '');
   acctChip();
   dm.sheetOn = !!d.sheet_on;
   dm.checkOn = d.check_on !== false;
@@ -2437,8 +2438,8 @@ function statusChips(ch, mode) {
       text: busy ? 'Finding…' : '+ Find more' }));
   }
   if (ch === 'linkedin') {
-    row.append(el('button', { class: 'pill-chip accent', title: 'Open the next 20 profiles as tabs in Chrome on the Mac',
-      onclick: () => openTabsBatch(mode, mode === 'connect' && p.paused), text: 'Open 20 in Chrome' }));
+    row.append(el('button', { class: 'pill-chip accent', title: 'Open the next 20 profiles as tabs in ' + (dm.tabsBrowser || 'Chrome') + ' on the Mac',
+      onclick: () => openTabsBatch(mode, mode === 'connect' && p.paused), text: 'Open 20 in ' + (dm.tabsBrowser || 'Chrome') }));
   }
   const nodes = [row];
   if (ch === 'linkedin' && dm.tabBatch && dm.tabBatch.mode === mode) nodes.push(...tabBatchStrip(mode));
@@ -2508,11 +2509,11 @@ function tabBatchStrip(mode) {
   if (!left.length) { dm.tabBatch = null; return []; }
   const clear = el('button', { class: 'pill-chip', text: 'Clear', onclick: () => { dm.tabBatch = null; renderDm('linkedin'); } });
   if (mode === 'connect') {
-    return [el('div', { class: 'li-warn ok' }, 'Opened ' + dm.tabBatch.ids.length + ' in Chrome. Sent the requests? ',
+    return [el('div', { class: 'li-warn ok' }, 'Opened ' + dm.tabBatch.ids.length + ' in ' + (dm.tabsBrowser || 'Chrome') + '. Sent the requests? ',
       el('button', { class: 'pill-chip accent', text: 'All ' + left.length + ' sent', onclick: () => markTabBatch(left, 'requested') }), ' ', clear)];
   }
   const box = el('div', { class: 'tab-batch' },
-    el('div', { class: 'tab-batch-head' }, el('span', { text: 'Opened ' + dm.tabBatch.ids.length + ' chats in Chrome with the message typed in. Check it, press Send there, then Sent here.' }),
+    el('div', { class: 'tab-batch-head' }, el('span', { text: 'Opened ' + dm.tabBatch.ids.length + ' chats in ' + (dm.tabsBrowser || 'Chrome') + ' with the message typed in. Check it, press Send there, then Sent here.' }),
       el('button', { class: 'pill-chip accent', text: 'All ' + left.length + ' sent', onclick: () => markTabBatch(left, 'sent') }), clear));
   for (const l of left) {
     const copied = getCopied(l.id);

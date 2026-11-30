@@ -898,7 +898,7 @@ def dm_view():
             "cooldown_min": DM_COOLDOWN_MIN, "campaigns": camps, "versions": version_stats(leads),
             "templates": load_dm_templates(), "template_slots": list(TEMPLATE_SLOTS),
             "sender": account(), "sheet_on": bool(SHEET_URL and SHEET_TOKEN), "account_stage": account_stage(),
-            "accounts": accounts_list(), "home_account": SHEET_SENDER,
+            "accounts": accounts_list(), "home_account": SHEET_SENDER, "tabs_browser": TABS_BROWSER,
             "check_on": routine_configured() or bool(PEER_URL and ROUTINE_FIRE_URL and ROUTINE_TOKEN)}
 
 
