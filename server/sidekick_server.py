@@ -1410,6 +1410,35 @@ def forget_dm_send(lead_id):
         _save(DM_SENDS_FILE, kept, "sends")
 
 
+
+def dm_import_connections(body):
+    """LinkedIn's Connections.csv, uploaded on the page: who of this account's
+    people is already connected. Checked by profile link (names only when exactly
+    one requested person has that full name). A first call shows the plan; with
+    apply it makes the same moves as tapping on the phone: requested people go to
+    Message, people still waiting to be sent a request come off the connect list."""
+    import import_accepted as IA
+    text = body.get("csv") or ""
+    if len(text) < 20:
+        return 400, {"error": "no file"}
+    acct = (body.get("account") or SHEET_SENDER or "a1").lower()
+    p = IA.plan(load_dm_leads(), IA.rows_from_text(text), acct)
+    if p["rows"] == 0:
+        return 400, {"error": "that file has no people in it (use LinkedIn's Connections.csv)"}
+    brief = lambda ls: [{"id": l["id"], "name": l.get("name"), "product": l.get("product")} for l in ls]
+    out = {"account": acct, "rows": p["rows"], "by_link": p["by_link"], "off_list": brief(p["unsent"]),
+           "to_message": brief(p["move"]), "first_name_only": p["short"], "two_alike": p["two"], "applied": False}
+    if body.get("apply"):
+        done = 0
+        for l in p["unsent"]:
+            code, _ = dm_update({"id": l["id"], "status": "skipped", "reason": "already connected (LinkedIn connections file)"})
+            done += code == 200
+        for l in p["move"]:
+            code, _ = dm_update({"id": l["id"], "status": "accepted"})
+            done += code == 200
+        out.update(applied=True, done=done)
+    return 200, out
+
 def dm_update(body):
     """One lead changed on the phone: an edit, a shuffle, or a status move.
 
@@ -4921,6 +4950,8 @@ class AppHandler(BaseHandler):
                     return self._json(*outreach_update(body))
             if path == "/api/dm/update":
                 return self._json(*dm_update(body))
+            if path == "/api/dm/import-connections":
+                return self._json(*dm_import_connections(body))
             if path == "/api/dm/open-tabs":
                 return self._json(*dm_open_tabs(body))
             if path == "/api/dm/failed":

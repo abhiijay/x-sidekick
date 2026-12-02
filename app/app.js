@@ -2440,6 +2440,8 @@ function statusChips(ch, mode) {
   if (ch === 'linkedin') {
     row.append(el('button', { class: 'pill-chip accent', title: 'Open the next 20 profiles as tabs in ' + (dm.tabsBrowser || 'Chrome') + ' on the Mac',
       onclick: () => openTabsBatch(mode, mode === 'connect' && p.paused), text: 'Open 20 in ' + (dm.tabsBrowser || 'Chrome') }));
+    row.append(el('button', { class: 'pill-chip', title: "Upload LinkedIn's Connections.csv: who accepted moves to Message, anyone already connected comes off the connect list",
+      onclick: importConnections, text: 'Import connections' }));
   }
   const nodes = [row];
   if (ch === 'linkedin' && dm.tabBatch && dm.tabBatch.mode === mode) nodes.push(...tabBatchStrip(mode));
@@ -2466,6 +2468,41 @@ function statusChips(ch, mode) {
   return nodes;
 }
 function liStatus(mode) { return statusChips('linkedin', mode); }
+
+/* "Import connections": LinkedIn's own Connections.csv (Settings, Data privacy,
+ * Get a copy of your data, Connections). The server matches people by profile
+ * link, shows the plan first, and moves them only after he says yes. */
+function importConnections() {
+  const inp = el('input', { type: 'file', accept: '.csv,text/csv' });
+  inp.onchange = async () => {
+    const f = inp.files && inp.files[0];
+    if (!f) return;
+    let text;
+    try { text = await f.text(); } catch (e) { toast('Could not read that file', true); return; }
+    let r;
+    try { r = await api('/api/dm/import-connections', { csv: text }); } catch (e) { toast(e.message, true); return; }
+    const names = (ls) => ls.slice(0, 12).map((l) => l.name).join(', ') + (ls.length > 12 ? ' and ' + (ls.length - 12) + ' more' : '');
+    const lines = [r.rows + ' connections in the file, ' + r.by_link + ' of them on your lists.'];
+    if (r.to_message.length) lines.push('Accepted, move to Message (' + r.to_message.length + '): ' + names(r.to_message));
+    if (r.off_list.length) lines.push('Already connected, take off the connect list (' + r.off_list.length + '): ' + names(r.off_list));
+    if (r.first_name_only.length) lines.push('First name only in the file, not moved: ' + r.first_name_only.length);
+    if (!r.to_message.length && !r.off_list.length) {
+      sheetCustom('Nothing to change', [el('p', { class: 'sheet-note', text: lines.join(' ') + ' Everyone in it is already where they belong.' })]);
+      return;
+    }
+    sheetCustom('Import connections', [
+      ...lines.map((t) => el('p', { class: 'sheet-note', text: t })),
+      el('button', { class: 'btn primary', text: 'Yes, make these moves', onclick: async () => {
+        closeSheet();
+        try {
+          const a = await api('/api/dm/import-connections', { csv: text, apply: true });
+          toast('Done: ' + (a.to_message.length) + ' to Message, ' + (a.off_list.length) + ' off the connect list');
+          refresh();
+        } catch (e) { toast(e.message, true); }
+      } })]);
+  };
+  inp.click();
+}
 
 /* "Open 20 in Chrome" on both LinkedIn lists: the next 20, in the order the
  * list shows them. A page can open only one tab per click, so the Mac server

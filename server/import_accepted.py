@@ -35,15 +35,59 @@ def slug(u):
     return urllib.request.unquote(m.group(1)).lower().strip("/") if m else ""
 
 
-def read_rows(path):
+def rows_from_text(t):
     """Names CSV (name,...) or LinkedIn's Connections.csv (notes, then First Name,Last Name,URL,...)."""
     csv.field_size_limit(10 ** 9)
-    t = open(path, encoding="utf-8-sig").read()
+    t = t.lstrip("\ufeff")
     i = t.find("First Name,")
     if i >= 0:
         return [{"name": (r.get("First Name", "") + " " + r.get("Last Name", "")).strip(), "url": r.get("URL", "")}
                 for r in csv.DictReader(io.StringIO(t[i:]))]
     return [{"name": r.get("name") or "", "url": r.get("url") or r.get("URL") or ""} for r in csv.DictReader(io.StringIO(t))]
+
+
+def read_rows(path):
+    return rows_from_text(open(path, encoding="utf-8-sig").read())
+
+
+def plan(leads, rows, acct):
+    """Who to take off the connect list (already connected, never sent) and who to move to Message."""
+    acct = acct.lower()
+    mine = [l for l in leads if l.get("channel") == "linkedin" and str(l.get("sender") or "a1").lower() == acct]
+    requested = {}
+    for l in mine:
+        if l.get("kind") == "connect" and l.get("status") == "requested":
+            requested.setdefault(fold(l.get("name")), []).append(l)
+    already = {fold(l.get("name")) for l in mine if l.get("kind") == "message"}
+    already_slugs = {slug(l.get("profile_url")) for l in mine if l.get("kind") == "message"} - {""}
+    links = {slug(r["url"]) for r in rows} - {""}
+    by_link = {l["id"]: l for l in mine if l.get("kind") == "connect" and slug(l.get("profile_url")) in links}
+    linked = {slug(l.get("profile_url")) for l in by_link.values()}
+    unsent = [l for l in by_link.values() if l.get("status") == "ready"]
+    move = [l for l in by_link.values() if l.get("status") == "requested" and slug(l.get("profile_url")) not in already_slugs]
+    names = []
+    for r in rows:
+        n = r["name"].strip()
+        if r["url"] and slug(r["url"]) in linked:
+            continue
+        if n and fold(n) not in {fold(x) for x in names}:
+            names.append(n)
+    two, already_in, none, short = [], [], [], []
+    for n in names:
+        k = fold(n)
+        if len(k.split()) < 2:
+            short.append(n)
+        elif k in already:
+            already_in.append(n)
+        elif len(requested.get(k, [])) == 1:
+            if requested[k][0] not in move:
+                move.append(requested[k][0])
+        elif len(requested.get(k, [])) > 1:
+            two.append(n)
+        else:
+            none.append(n)
+    return {"rows": len(rows), "by_link": len(by_link), "unsent": unsent, "move": move,
+            "names": len(names), "already_in": already_in, "none": none, "short": short, "two": two}
 
 
 def setting(name, envf):
@@ -63,53 +107,16 @@ def main():
     data = Path(os.environ.get("SIDEKICK_DATA_DIR") or setting("SIDEKICK_DATA_DIR", a.env))
     leads = json.load(open(data / "dm-leads.json", encoding="utf-8"))["leads"]
     acct = a.account.lower()
-    mine = [l for l in leads if l.get("channel") == "linkedin" and str(l.get("sender") or "a1").lower() == acct]
-    requested = {}
-    for l in mine:
-        if l.get("kind") == "connect" and l.get("status") == "requested":
-            requested.setdefault(fold(l.get("name")), []).append(l)
-    already = {fold(l.get("name")) for l in mine if l.get("kind") == "message"}
-    already_slugs = {slug(l.get("profile_url")) for l in mine if l.get("kind") == "message"} - {""}
-    rows = read_rows(a.csv)
-    links = {slug(r["url"]) for r in rows} - {""}
-    by_link = {}
-    for l in mine:
-        if l.get("kind") == "connect" and slug(l.get("profile_url")) in links:
-            by_link[l["id"]] = l
-    # People still waiting to be sent a request who are already connected: off the list.
-    unsent = [l for l in by_link.values() if l.get("status") == "ready"]
-    names, move = [], []
-    for l in by_link.values():
-        if l.get("status") == "requested" and slug(l.get("profile_url")) not in already_slugs:
-            move.append(l)
-    for r in rows:
-        n = r["name"].strip()
-        if r["url"] and slug(r["url"]) in links and any(slug(l.get("profile_url")) == slug(r["url"]) for l in by_link.values()):
-            continue
-        if n and fold(n) not in {fold(x) for x in names}:
-            names.append(n)
-    two, already_in, none, short = [], [], [], []
-    for n in names:
-        k = fold(n)
-        if len(k.split()) < 2:
-            short.append(n)
-        elif k in already:
-            already_in.append(n)
-        elif len(requested.get(k, [])) == 1:
-            if requested[k][0] not in move:
-                move.append(requested[k][0])
-        elif len(requested.get(k, [])) > 1:
-            two.append(n)
-        else:
-            none.append(n)
-    print(f"{len(rows)} rows | matched by profile link: {len(by_link)} | already connected, off the connect list: {len(unsent)}")
+    p = plan(leads, read_rows(a.csv), acct)
+    unsent, move = p["unsent"], p["move"]
+    print(f"{p['rows']} rows | matched by profile link: {p['by_link']} | already connected, off the connect list: {len(unsent)}")
     for l in unsent:
         print("  off the connect list:", l.get("name"), "|", l.get("product"))
-    print(f"{len(names)} names without a link match | move to Message: {len(move)} | already in Message: {len(already_in)} | "
-          f"not among {acct}'s requests: {len(none)} | first name only: {len(short)} | two people with that name: {len(two)}")
+    print(f"{p['names']} names without a link match | move to Message: {len(move)} | already in Message: {len(p['already_in'])} | "
+          f"not among {acct}'s requests: {len(p['none'])} | first name only: {len(p['short'])} | two people with that name: {len(p['two'])}")
     for l in move:
         print("  move:", l.get("name"), "|", l.get("product"))
-    for label, xs in (("first name only, check by hand", short), ("two requested people share this name", two)):
+    for label, xs in (("first name only, check by hand", p["short"]), ("two requested people share this name", p["two"])):
         for n in xs:
             print(f"  {label}: {n}")
     if not a.apply:
