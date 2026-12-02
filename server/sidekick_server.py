@@ -2548,7 +2548,9 @@ PRIVATE_SOURCES = {
 }
 # The v2 reply writer and the gold files it reads (approved by the operator 2026-10-22).
 for _name in ("REPLY-WRITER-v2.md", "APPROVED-DRAFTS.md", "VOICE-CARD-abhiijay.md", "VOICE-CARD-avery.md",
-              "VOICE-CARD-arthur.md", "STRONG-REPLIES-BY-TYPE.md", "OVERUSED-PHRASES.md", "PEER-VOICE.md", "POST-MODELS.md"):
+              "VOICE-CARD-arthur.md", "STRONG-REPLIES-BY-TYPE.md", "OVERUSED-PHRASES.md", "PEER-VOICE.md", "POST-MODELS.md",
+              # real replies instead of list cards; won blind tests 2026-12-02 (voice-study-replies-2026-12-02)
+              "VOICE-PAIRS-abhiijay.md", "VOICE-FEED-abhiijay.md", "VOICE-PAIRS-avery.md", "VOICE-FEED-avery.md"):
     PRIVATE_SOURCES["knowledge/projects/SupaCite/twitter-format-research/gold/" + _name] = \
         "projects/SupaCite/twitter-format-research/gold/" + _name
 
