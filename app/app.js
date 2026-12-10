@@ -409,7 +409,9 @@ async function refresh() {
     syncChip(h.peer);
     const warn = [];
     // A server that syncs with another device leaves Claude's jobs to that one.
-    if (!h.routine) warn.push(h.peer && h.peer.on ? 'Find more and Write with Claude run on your other device. What they produce shows up here by itself.' : 'Claude routine is not connected, so drafting is off.');
+    // With a synced peer, the other device running Claude is normal, not a
+    // warning: the sync chip says it, and the yellow box cost the top of every screen.
+    if (!h.routine && !(h.peer && h.peer.on)) warn.push('Claude routine is not connected, so drafting is off.');
     if (!h.armory) warn.push('Armory is not connected, so scouting is off.');
     if (dm.acctWarn) warn.unshift(dm.acctWarn);
     banner(warn.join(' '), !!dm.acctWarn);
@@ -580,11 +582,16 @@ function setPick(id, idx, text) { LS.set('pick_' + id, JSON.stringify({ idx, tex
  * what Copy and Reply use and what gets recorded as hand-written. */
 function getEdits(id) { try { return JSON.parse(LS.get('dedit_' + id, '{}')) || {}; } catch { return {}; } }
 function setEdit(id, idx, text) { const e = getEdits(id); e[idx] = text; LS.set('dedit_' + id, JSON.stringify(e)); }
-function clearPick(id) { try { localStorage.removeItem('sk_pick_' + id); localStorage.removeItem('sk_dedit_' + id); } catch { /* ignore */ } }
+/* Set when Copy and open X sent a draft to X, so coming back to the app shows
+ * Posted / Not yet for that post. Cleared by either, or when the post is finished. */
+function getRcopy(id) { try { return JSON.parse(LS.get('rcopy_' + id, 'null')); } catch { return null; } }
+function setRcopy(id, idx, text) { LS.set('rcopy_' + id, JSON.stringify({ idx, text })); }
+function clearRcopy(id) { try { localStorage.removeItem('sk_rcopy_' + id); } catch { /* ignore */ } }
+function clearPick(id) { try { localStorage.removeItem('sk_pick_' + id); localStorage.removeItem('sk_dedit_' + id); } catch { /* ignore */ } clearRcopy(id); }
 function prunePicks(liveIds) {
   try {
     Object.keys(localStorage).forEach((k) => {
-      const m = k.match(/^sk_(pick|dedit)_(.+)$/);
+      const m = k.match(/^sk_(pick|dedit|rcopy)_(.+)$/);
       if (m && !liveIds.has(m[2])) localStorage.removeItem(k);
     });
   } catch { /* ignore */ }
@@ -614,21 +621,27 @@ function retryDraft(it) {
  * Skip and Retry live in the bottom bar (returned as `actions`) instead of
  * the card's foot. */
 function draftCard(it, opts = {}) {
-  const card = el('div', { class: 'card' + (opts.focus ? ' focus-card' : '') },
+  const card = el('div', { class: 'card' + (opts.focus ? ' focus-card rp' : '') },
     whoRow(it.author, 'posted ' + postAge(it) + ' ago' + (it.author_followers ? ' · ' + num(it.author_followers) + ' followers' : ''), () => itemMenu(it)),
     ...mentionTag(it), ...contextBlock(it), postBlock(postText(it), 'post open'), ...postExtras(it));
   // The take the drafts were written from. If he has changed it since, Retry uses the new one.
   const usedTake = it.take_used || it.take;
   if (usedTake) card.append(el('div', { class: 'take-used' }, el('b', { text: 'Your take: ' }), el('span', { text: usedTake })));
-  if (it.agent_note) card.append(el('div', { class: 'flag' }, el('b', { text: '!' }), el('span', { text: it.agent_note })));
+  // One at a time, the picker's note moves under "Why this one" on its draft.
+  if (it.agent_note && !opts.focus) card.append(el('div', { class: 'flag' }, el('b', { text: '!' }), el('span', { text: it.agent_note })));
 
   let chosen = typeof it.chosen_index === 'number' ? it.chosen_index : null;
+  // The writer puts its best draft first and marks it "picker pick", so one at
+  // a time it is chosen before he taps anything: one press copies it and opens X.
+  const pickAngle = (d) => /\bpick\b/i.test(d.angle || '') && !/runner/i.test(d.angle || '');
+  const bestIdx = Math.max(0, (it.drafts || []).findIndex(pickAngle));
   const sent = el('textarea', { rows: 2, placeholder: 'What you actually sent (teaches Claude your voice)' });
   const edits = getEdits(it.id);
   const textOf = (idx) => (typeof edits[idx] === 'string' ? edits[idx] : (it.drafts[idx] || {}).text);
   const saved = getPick(it.id);
   const savedOk = saved && it.drafts && it.drafts[saved.idx] && textOf(saved.idx) === saved.text;
   if (savedOk) chosen = saved.idx;
+  if (chosen === null && opts.focus && (it.drafts || []).length) chosen = bestIdx;
   if (it.posted_text) { sent.value = it.posted_text; sent.dataset.dirty = '1'; }
   else if (savedOk) sent.value = saved.text;
   // Auto-save: at 100 replies a day a separate Save tap per item is friction the
@@ -673,18 +686,27 @@ function draftCard(it, opts = {}) {
     el('div', { class: 'take-row' }, el('label', { class: 'sent-label', text: 'How you thought of it' })), thinking);
 
   const drafts = el('div', { class: 'drafts' });
+  // One at a time, the chosen reply also sits above the button whenever the
+  // drafts are scrolled out of view, so he always sees what one press sends.
+  const pvNum = el('span', { class: 'n' });
+  const pvText = el('span', { class: 't' });
+  const showPreview = () => { if (chosen !== null) { pvNum.textContent = String(chosen + 1); pvText.textContent = textOf(chosen); } };
   (it.drafts || []).forEach((d, idx) => {
     // Why this reply, and the real reply of this post type it was modeled on.
     const angle = el('div', { class: 'angle' }, el('div', { text: d.angle || '' }),
-      d.modeled_on ? el('div', { class: 'modeled', text: 'Modeled on ' + d.modeled_on }) : null);
+      d.modeled_on ? el('div', { class: 'modeled', text: 'Modeled on ' + d.modeled_on }) : null,
+      opts.focus && it.agent_note && idx === bestIdx ? el('div', { class: 'modeled', text: it.agent_note }) : null);
     angle.hidden = true;
     const edited = typeof edits[idx] === 'string';
     const txt = el('div', { class: 'draft-text', text: textOf(idx) });
-    const box = el('div', { class: 'draft' + (chosen === idx ? ' chosen' : '') + (edited ? ' edited' : '') }, txt);
+    const box = el('div', { class: 'draft' + (chosen === idx ? ' chosen' : '') + (edited ? ' edited' : '') },
+      ...(opts.focus ? [el('span', { class: 'draft-num', text: String(idx + 1) }),
+        el('div', {}, txt, el('div', { class: 'draft-who', text: voiceLabel(d.angle) }))] : [txt]));
     const pick = () => {
       chosen = idx;
       const t = textOf(idx);
       setPick(it.id, idx, t);
+      showPreview();
       drafts.querySelectorAll('.draft').forEach((n, k) => n.classList.toggle('chosen', k === idx));
       if (typeof edits[idx] === 'string') {
         // His own wording: recorded as hand-written, the strongest voice signal.
@@ -708,6 +730,18 @@ function draftCard(it, opts = {}) {
       ta.after(count);
       ta.focus();
     };
+    if (opts.focus) {
+      // Tap a draft to choose it. Its own buttons only show once it is chosen.
+      box.onclick = (e) => { if (chosen !== idx && !e.target.closest('button, textarea')) { pick(); buzz(6); } };
+      box.append(el('div', { class: 'draft-foot' },
+        el('button', { class: 'link why', text: 'Why this one', onclick: () => { angle.hidden = !angle.hidden; } }),
+        el('span', { class: 'spacer' }),
+        el('button', { class: 'btn sm bad', text: '✕ Reject', title: 'Bad reply - drop it and record why',
+          onclick: () => rejectDraft(it, idx, d) }),
+        el('button', { class: 'btn sm', text: 'Edit', onclick: edit })), angle);
+      drafts.append(box);
+      return;
+    }
     box.append(el('div', { class: 'draft-foot' },
       el('button', { class: 'voice', text: voiceLabel(d.angle), title: 'Why this reply', onclick: () => { angle.hidden = !angle.hidden; } }),
       el('span', { class: 'spacer' }),
@@ -723,9 +757,17 @@ function draftCard(it, opts = {}) {
       } })), angle);
     drafts.append(box);
   });
+  if (opts.focus && (it.drafts || []).length) card.append(el('div', { class: 'rp-label', text: 'Best reply first. Tap another to use it.' }));
   card.append(drafts);
 
+  const rc = opts.focus ? getRcopy(it.id) : null;
   const posted = (e) => {
+      // He pressed Copy and open X and came back: what he pasted is what he sent.
+      const back = getRcopy(it.id);
+      if (back && sent.dataset.dirty !== '1') {
+        finish(it, 'posted', back.text, back.idx, e.target, typeof edits[back.idx] !== 'string');
+        return;
+      }
       const typed = sent.value.trim();
       if (typed) { finish(it, 'posted', typed, chosen, e.target, sent.dataset.dirty === '1' ? false : null); return; }
       // Nothing typed. Ask instead of assuming the draft is what he sent - that
@@ -744,11 +786,48 @@ function draftCard(it, opts = {}) {
   card.onPosted = posted;
   card.onSkip = () => setStatus(it, 'skipped');
   if (opts.focus) {
-    card.actions = [
+    // What he sent and how he thought of it only matter when he changed the
+    // words on X, so they stay folded until he says so.
+    sentWrap.hidden = !sent.dataset.dirty && !it.thinking;
+    // Long quotes fold to three lines and pictures to a row of thumbnails, so
+    // the drafts come up sooner. Tap the quote to read all of it.
+    const q = card.querySelector('.quote');
+    if (q) q.onclick = () => q.classList.toggle('open');
+    showPreview();
+    const preview = el('button', { class: 'rp-preview', onclick: () => drafts.scrollIntoView({ behavior: 'smooth', block: 'center' }) },
+      el('span', { class: 'k', text: rc ? 'On X now' : 'Reply' }), pvNum, pvText);
+    preview.hidden = chosen === null;
+    if ('IntersectionObserver' in window && chosen !== null) {
+      new IntersectionObserver(([e]) => { preview.classList.toggle('away', !e.isIntersecting); }, { threshold: 0.35 }).observe(drafts);
+    }
+    if (rc) {
+      sentWrap.before(el('div', { class: 'rp-note' },
+        el('span', { text: 'Pasted it on X? Tap Posted. ' }),
+        sentWrap.hidden ? el('button', { class: 'link', text: 'I changed the words', onclick: (e) => {
+          sentWrap.hidden = false; e.target.remove(); sent.focus(); } }) : null));
+    }
+    const copyOpen = async () => {
+      if (chosen === null) return;
+      const t = textOf(chosen);
+      setPick(it.id, chosen, t);
+      if (!sent.dataset.dirty) sent.value = t;
+      const ok = await copy(t);
+      if (!ok) { toast('Copy failed. Long-press the reply to copy it.', true); return; }
+      setRcopy(it.id, chosen, t);
+      buzz();
+      if (postUrl(it)) window.open(postUrl(it), '_blank', 'noopener');
+      else toast('Copied. This post has no X link.');
+      renderReplies();
+    };
+    card.actions = rc ? [
+      preview,
+      el('button', { class: 'btn', text: 'Not yet', onclick: () => { clearRcopy(it.id); renderReplies(); } }),
       el('button', { class: 'btn ok-solid grow', text: '✓ Posted', onclick: posted }),
-      el('button', { class: 'btn', text: 'Skip', onclick: () => setStatus(it, 'skipped') }),
-      el('button', { class: 'btn', text: '↻ Retry', title: 'Redraft with Claude', onclick: () => retryDraft(it) }),
-      el('button', { class: 'btn icon', text: '⋯', onclick: () => itemMenu(it) }),
+    ] : [
+      preview,
+      el('button', { class: 'btn ghost', text: 'Skip', onclick: () => setStatus(it, 'skipped') }),
+      el('button', { class: 'btn go grow', text: 'Copy and open X', disabled: chosen === null, onclick: copyOpen }),
+      el('button', { class: 'btn icon', text: '⋯', 'aria-label': 'More', onclick: () => itemMenu(it) }),
     ];
     return card;
   }
@@ -873,6 +952,7 @@ function renderReady(allReady, emptyText) {
         rp.view = v; LS.set('rp_view', v); renderReplies(); window.scrollTo(0, 0); } }))),
     el('span', { class: 'spacer' }), typeChip,
     el('button', { class: 'pill-chip', text: '↻ Redo all', title: 'The whole batch is wrong: redraft all with a note', onclick: () => redoAllReplies(allReady) }));
+  rp.all = allReady; rp.typeSheet = typeChip ? typeChip.onclick : null;
   if (rp.view === 'list') { box.replaceChildren(toggle, ...ready.map((it) => draftCard(it))); setDmActions(null); return; }
   let i = ready.findIndex((it) => it.id === rp.focus);
   if (i < 0) i = Math.min(rp.idx, ready.length - 1);
@@ -880,8 +960,6 @@ function renderReady(allReady, emptyText) {
   rp.focus = it.id; rp.idx = i; LS.set('rp_focus', it.id);
   const go = (k) => { rp.focus = ready[k].id; renderReplies(); };
   const card = draftCard(it, { focus: true });
-  card.prepend(el('div', { class: 'focus-top' }, el('span', { class: 'focus-count', text: (i + 1) + ' of ' + ready.length }),
-    stepArrows(i, ready.length, (k) => go(k))));
   attachSwipe(card, () => card.onPosted({ target: el('button') }), card.onSkip);
   card.append(el('div', { class: 'focus-nav' },
     el('button', { class: 'link', text: '‹ Previous', disabled: i === 0, onclick: () => go(i - 1) }),
@@ -891,7 +969,7 @@ function renderReady(allReady, emptyText) {
   const up = next.length ? el('div', { class: 'up-next' }, el('div', { class: 'tier-head', text: 'Up next' }),
     ...next.map((n) => el('button', { class: 'next-row', onclick: () => go(ready.indexOf(n)) },
       el('b', { text: '@' + handleOf(n.author) }), el('span', { class: 'muted', text: ' ' + postText(n).slice(0, 60) })))) : null;
-  box.replaceChildren(toggle, card, ...(up ? [up] : []));
+  box.replaceChildren(card, ...(up ? [up] : []));
   setDmActions(state.seg === 'ready' ? card.actions : null);
 }
 
@@ -2371,13 +2449,26 @@ function replyStrip() {
   const since = localStamp(new Date(Date.now() - 7 * 86400000));
   const posted = state.items.filter((i) => i.status === 'posted' && i.posted_ts);
   const day = goalOf('goal_posts');
-  const row = el('div', { class: 'li-status' },
-    el('button', { class: 'pill-chip', text: '↩ Replies to you', title: 'Find replies people left for you that you have not answered',
-      onclick: () => { showSeg('waiting'); $('mentionsBtn').click(); } }),
-    el('button', { class: 'pill-chip find', text: '+ Find posts', onclick: () => showTab('scout') }));
-  return [drawGoals([
-    ['Posted today', posted.filter((i) => i.posted_ts.slice(0, 10) === today).length, day],
-    ['Posted this week', posted.filter((i) => i.posted_ts >= since).length, day * 7]]), row];
+  const nToday = posted.filter((i) => i.posted_ts.slice(0, 10) === today).length;
+  const nWeek = posted.filter((i) => i.posted_ts >= since).length;
+  const ready = state.items.filter((i) => i.status === 'drafted').length;
+  const fill = el('i');
+  fill.style.width = Math.min(100, Math.round(100 * nToday / day)) + '%';
+  return [el('div', { class: 'rp-strip' },
+    el('span', { class: 'rp-count' }, el('b', { text: String(ready) }), ' to reply · ' + nToday + ' of ' + day + ' today · ' + nWeek + ' this week'),
+    el('button', { class: 'more-btn', text: '⋯', 'aria-label': 'More', onclick: repliesMenu })),
+  el('div', { class: 'rp-bar' + (nToday >= day ? ' done' : '') }, fill)];
+}
+function repliesMenu() {
+  const n = (rp.all || []).length;
+  sheet('Replies', [
+    { label: '+ Find posts', run: () => showTab('scout') },
+    { label: '↩ Replies to you', run: () => { showSeg('waiting'); $('mentionsBtn').click(); } },
+    { label: rp.view === 'list' ? 'Show one at a time' : 'Show as a list', run: () => {
+      rp.view = rp.view === 'list' ? 'focus' : 'list'; LS.set('rp_view', rp.view); showSeg('ready'); renderReplies(); window.scrollTo(0, 0); } },
+    ...(rp.typeSheet ? [{ label: 'Filter by post type', run: () => setTimeout(rp.typeSheet, 0) }] : []),
+    ...(n ? [{ label: '↻ Redo all ' + n + ' with a note', run: () => redoAllReplies(rp.all) }] : []),
+  ]);
 }
 function goalOf(k) { const v = parseInt(LS.get(k, ''), 10); return Number.isFinite(v) && v > 0 ? v : GOALS[k]; }
 function repliesThisWeek(ch) {

@@ -1,13 +1,16 @@
 :root {
-  /* Graphite with one soft indigo accent. Fills use --accent (white text on
-   * it), words use --accent-text; both keep 4.5:1 or better. */
-  --bg: #0c0c0e;
-  --surface: #151518;
-  --surface-2: #1d1d21;
-  --line: rgba(255, 255, 255, .07);
-  --line-strong: rgba(255, 255, 255, .12);
-  --text: #ededf0;
-  --muted: #8e8e99;
+  /* Warm graphite with one soft indigo accent (see DESIGN.md). Fills use
+   * --accent (white text on it), words use --accent-text; both keep 4.5:1 or
+   * better. --pick marks the reply that Copy and open X will send. */
+  --bg: #141312;
+  --surface: #1d1b19;
+  --surface-2: #272421;
+  --line: rgba(255, 248, 235, .07);
+  --line-strong: rgba(255, 248, 235, .13);
+  --text: #f2efe9;
+  --muted: #9a948b;
+  --pick: #e8e1ff;
+  --on-pick: #1b1938;
   --accent: #5b5bf0;
   --accent-text: #a3a6ff;
   --accent-soft: rgba(124, 127, 255, .14);
@@ -27,9 +30,10 @@
 }
 @media (prefers-color-scheme: light) {
   :root {
-    --bg: #f6f6f7; --surface: #ffffff; --surface-2: #f2f2f4;
-    --line: #e7e7eb; --line-strong: #d9d9df;
-    --text: #111114; --muted: #6b6b76;
+    --bg: #f7f6f3; --surface: #ffffff; --surface-2: #f0eee9;
+    --line: #e8e5df; --line-strong: #d9d5cd;
+    --text: #1a1917; --muted: #6b665e;
+    --pick: #1b1938; --on-pick: #ffffff;
     --accent: #4f46e5; --accent-text: #4338ca; --accent-soft: rgba(79, 70, 229, .08);
     --ok: #15803d; --ok-fill: #15803d; --ok-soft: rgba(22, 163, 74, .10);
     --warn: #b45309; --warn-soft: rgba(217, 119, 6, .10);
@@ -610,3 +614,61 @@ button.ns-tile:disabled { opacity: .6; }
 .tab-batch-head span { flex: 1 1 200px; }
 .tab-batch-row { display: flex; align-items: center; gap: 6px; padding: 5px 0; border-top: 1px solid var(--line); }
 .tab-batch-row .tb-who { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+
+/* -- Replies, Inbox zero (2026-12-11, DESIGN.md) --------------------------
+ * One post at a time, read like a page rather than a card; the best draft is
+ * already chosen and filled with --pick; one button copies it and opens X. */
+.rp-strip { display: flex; align-items: center; gap: 8px; margin: 2px 0 6px; }
+.rp-count { flex: 1; min-width: 0; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.rp-count b { color: var(--text); font-weight: 600; }
+.rp-strip .more-btn { padding: 2px 4px; font-size: 20px; }
+.rp-bar { height: 2px; background: var(--line-strong); border-radius: 1px; overflow: hidden; margin-bottom: 10px; }
+.rp-bar i { display: block; height: 100%; background: var(--text); }
+.rp-bar.done i { background: var(--ok); }
+[data-panel="replies"] .seg { background: none; border-radius: 0; padding: 0; gap: 20px; margin-bottom: 12px; border-bottom: 1px solid var(--line); box-shadow: none; }
+[data-panel="replies"] .seg button { flex: none; padding: 6px 0 9px; border-radius: 0; font-size: 14px; background: none; box-shadow: none; }
+[data-panel="replies"] .seg button.on { color: var(--text); background: none; box-shadow: inset 0 -2px 0 var(--text); }
+[data-panel="replies"] .seg b { color: var(--muted); font-weight: 500; }
+
+.focus-card.rp { background: none; border: 0; box-shadow: none; padding: 6px 2px 0; }
+.focus-card.rp .post { font-size: 19px; line-height: 1.38; letter-spacing: -.01em; font-weight: 450; }
+.rp-label { font-size: 12.5px; color: var(--muted); margin: 22px 2px 8px; }
+.focus-card.rp .drafts { margin-top: 0; padding-top: 0; border-top: 0; gap: 8px; }
+.focus-card.rp .draft { display: grid; grid-template-columns: 22px minmax(0, 1fr); column-gap: 12px;
+  background: var(--surface); border: 0; border-radius: 14px; padding: 14px 16px; box-shadow: none; cursor: pointer; }
+.focus-card.rp .draft-num { width: 22px; height: 22px; margin-top: 2px; border-radius: 6px; border: 1px solid currentColor;
+  opacity: .5; display: grid; place-items: center; font-size: 12px; font-variant-numeric: tabular-nums; }
+.focus-card.rp .draft-text { font-size: 17px; line-height: 1.38; }
+.focus-card.rp .draft-who { font-size: 12px; opacity: .62; margin-top: 4px; }
+.focus-card.rp .draft-foot, .focus-card.rp .angle, .focus-card.rp .draft-edit { grid-column: 2; }
+.focus-card.rp .draft:not(.chosen) .draft-foot { display: none; }
+.focus-card.rp .draft.chosen { background: var(--pick); color: var(--on-pick); cursor: default; }
+.focus-card.rp .draft.chosen .draft-num { opacity: .8; }
+.focus-card.rp .draft.chosen .btn.sm { background: transparent; color: inherit; border-color: currentColor; opacity: .8; }
+.focus-card.rp .draft.chosen .link.why { color: inherit; opacity: .75; padding-left: 0; font-weight: 600; font-size: 13px; }
+.focus-card.rp .draft.chosen .angle { color: inherit; opacity: .75; }
+.focus-card.rp .draft.edited .draft-who::after { content: ' · edited'; }
+.rp-note { margin: 14px 2px 0; font-size: 14px; color: var(--muted); }
+.rp-note .link { padding: 0; font-size: 14px; }
+.focus-card.rp .focus-nav { border-top: 0; margin-top: 14px; }
+#dmActions .btn.go { background: var(--pick); border-color: var(--pick); color: var(--on-pick); font-weight: 650; }
+#dmActions .btn.ghost { background: none; border-color: transparent; color: var(--muted); }
+/* Quote folded, pictures as thumbnails, chosen reply shown above the button. */
+.focus-card.rp .quote { cursor: pointer; }
+.focus-card.rp .quote:not(.open) > div { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.focus-card.rp .media { display: flex; gap: 6px; }
+.focus-card.rp .media-item { width: 76px; height: 76px; flex: none; }
+.focus-card.rp .media-item img, .focus-card.rp .media.one .media-item img { height: 100%; max-height: none; object-fit: cover; }
+.focus-card.rp .media-item.vid::after { font-size: 20px; }
+#dmActions:has(.rp-preview) { flex-wrap: wrap; row-gap: 8px; }
+.rp-preview { display: none; flex: 0 0 100%; min-width: 0; align-items: center; gap: 8px; border: 0; background: none;
+  padding: 0 2px; text-align: left; color: var(--text); font-size: 14px; }
+.rp-preview.away { display: flex; }
+.rp-preview .k { color: var(--muted); font-size: 12.5px; flex: none; }
+.rp-preview .n { flex: none; width: 18px; height: 18px; border-radius: 5px; background: var(--pick); color: var(--on-pick);
+  display: grid; place-items: center; font-size: 11px; font-weight: 700; }
+.rp-preview .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+body.with-actionbar:has(.rp-preview.away) { padding-bottom: calc(var(--tabbar) + 112px + env(safe-area-inset-bottom)); }
+.focus-card.rp .draft-foot { flex-wrap: nowrap; gap: 6px; margin-top: 10px; }
+.focus-card.rp .draft-foot .btn.sm { flex: none; width: auto; padding: 5px 12px; font-size: 13px; border-radius: 9px; }
+.focus-card.rp .draft-foot .link.why { flex: none; white-space: nowrap; }
