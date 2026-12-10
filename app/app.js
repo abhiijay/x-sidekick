@@ -2626,7 +2626,8 @@ function openTabsBatch(mode, paused) {
       const r = await api('/api/dm/open-tabs', body);
       dm.tabBatch = { mode, ids: list.map((l) => l.id) };
       renderDm('linkedin');
-      toast('Opening ' + r.opened + ' tabs in ' + r.browser + ', about ' + Math.ceil(r.seconds / 60) + ' min');
+      toast(r.waiting ? r.opened + ' tabs open when you switch to ' + r.browser + ' on the Mac'
+        : 'Opening ' + r.opened + ' tabs in ' + r.browser + ', about ' + Math.ceil(r.seconds / 60) + ' min');
     } catch (e) { toast(e.message, true); }
   };
   if (paused) sheet("LinkedIn's weekly limit is on. Open 20 anyway?", [{ label: 'Open anyway', run: go }]);

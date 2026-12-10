@@ -1591,11 +1591,53 @@ def dm_update(body):
     return 200, {"ok": True, "lead": lead, "stats": stats}
 
 
+# Open 20 waits for him. Every way of handing the browser a tab (`open`,
+# `open -g`, AppleScript `make new tab`) pulled it in front of whatever he was
+# working in (tested 7 Dec 2026), so a tab opens only while the browser is
+# already the front app; when he switches away, the rest wait for him.
+TAB_QUEUE = []            # [url, queued_at], oldest first
+TAB_COND = threading.Condition()
+TAB_WORKER = []           # the one worker thread, once started
+TAB_WAIT_S = 3 * 3600     # links nobody came to the browser for are dropped
+
+
+def browser_in_front():
+    import subprocess
+    try:
+        asn = subprocess.run(["lsappinfo", "front"], capture_output=True, text=True, timeout=5).stdout.strip()
+        info = subprocess.run(["lsappinfo", "info", "-only", "name", asn],
+                              capture_output=True, text=True, timeout=5).stdout
+    except Exception:
+        return False
+    return '"' + TABS_BROWSER + '"' in info
+
+
+def tab_worker():
+    import subprocess
+    while True:
+        with TAB_COND:
+            while not TAB_QUEUE:
+                TAB_COND.wait()
+            u, queued = TAB_QUEUE[0]
+        if time.time() - queued > TAB_WAIT_S:
+            with TAB_COND:
+                TAB_QUEUE.pop(0)
+            continue
+        if not browser_in_front():
+            time.sleep(1)
+            continue
+        subprocess.run(["open", "-a", TABS_BROWSER, u], check=False)
+        with TAB_COND:
+            TAB_QUEUE.pop(0)
+        time.sleep(3)
+
+
 def dm_open_tabs(body):
     """Open up to 20 connect profiles as plain tabs in the Mac browser, 3 s apart.
 
     A web page may open only one tab per click, so the Mac does it. Only
     opens the links: nothing is read or clicked on LinkedIn (ban risk).
+    The tabs open only while the browser is in front (see TAB_QUEUE).
     """
     # Message list: {"items": [{"id", "text"}]} opens a new LinkedIn chat with
     # the message already in the box (LinkedIn's compose link takes recipient=
@@ -1624,13 +1666,15 @@ def dm_open_tabs(body):
     if not urls:
         return 400, {"error": "no LinkedIn profile links in those ids"}
 
-    def run():
-        import subprocess
-        for u in urls:
-            subprocess.run(["open", "-a", TABS_BROWSER, u], check=False)
-            time.sleep(3)
-    threading.Thread(target=run, daemon=True).start()
-    return 200, {"opened": len(urls), "browser": TABS_BROWSER, "seconds": 3 * len(urls)}
+    with TAB_COND:
+        queued = {q[0] for q in TAB_QUEUE}
+        TAB_QUEUE.extend([u, time.time()] for u in urls if u not in queued)
+        if not TAB_WORKER:
+            TAB_WORKER.append(threading.Thread(target=tab_worker, daemon=True))
+            TAB_WORKER[0].start()
+        TAB_COND.notify()
+    return 200, {"opened": len(urls), "browser": TABS_BROWSER, "seconds": 3 * len(urls),
+                 "waiting": not browser_in_front()}
 
 
 def dm_failed(body):
