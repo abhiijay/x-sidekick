@@ -529,11 +529,23 @@ connection that just accepted, or a found X lead).
 POST {base_url}/agent/job/{job_id}/dmwrite
 {"items": [
   {"id": "<lead id>",
-   "variants": [{"label": "Video pitch", "text": "..."}, {"label": "Feedback ask", "text": "..."}],
+   "variants": [{"label": "Video pitch", "text": "...", "reference": "<the reference message from the rules, word for word>"}],
    "flag": "anything he must check before sending"},
   {"id": "<lead id>", "not_a_fit": "Agency, not a product company"}
 ]}
 ```
+
+   **Message gate and separate checker (2026-12-13).** Every version carries
+   `reference`, copied word for word from a reference message in the campaign
+   rules. The server refuses the whole POST (HTTP 422, a `problems` list, nothing
+   saved) on dashes or curly quotes, repeated openers across the batch, people
+   already messaged, or a missing or made-up reference: fix each problem and
+   post again. Drafts that pass are held until a separate checker agent (a new
+   Opus subagent that wrote nothing) GETs `/agent/job/{job_id}/check`, judges
+   them with `routine/DM-CHECKER.md` from the private rules, and POSTs its
+   verdicts there with the `check_token` it got. Only passed drafts reach the
+   phone. If the private rules cannot be read, write no messages and call
+   `/done` with `"failed": true`.
 
    At most 3 variants per lead. The phone shows one and Shuffle flips to the next.
 

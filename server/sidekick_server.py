@@ -45,6 +45,8 @@ from urllib.parse import parse_qs, urlparse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_SIDEKICK = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+import dm_gate  # noqa: E402  the message gate (2026-12-13)
 APP_DIR = os.path.join(REPO_SIDEKICK, "app")
 KNOWLEDGE_DIR = os.path.join(REPO_SIDEKICK, "knowledge")
 
@@ -1292,6 +1294,9 @@ def dm_templates_save(body):
         return 400, {"error": "campaign, set and label required"}
     if len(text) < 20:
         return 400, {"error": "the template is too short"}
+    bad = dm_gate.rule_no_machine_marks(text, "The template")
+    if bad:
+        return 400, {"error": bad[0]}
     bad = [n for n in re.findall(r"\{(\w+)\}", text) if n not in TEMPLATE_SLOTS]
     if bad:
         return 400, {"error": "unknown slot {%s}. Use {first}, {product}, {category} or {source}" % bad[0]}
@@ -1332,6 +1337,9 @@ def dm_templates_save(body):
                         skipped += 1
                     else:
                         v["text"] = new
+                        # His own template wording: it stands in for the checker's PASS.
+                        v.pop("check", None)
+                        v["hand"] = {"how": "template", "sha": dm_gate.text_sha(new), "ts": now_str()}
                         l["updated_ts"] = now_str()
                         done += 1
                     break
@@ -1452,6 +1460,12 @@ def dm_update(body):
     new = body.get("status")
     if new is not None and new not in DM_STATUSES:
         return 400, {"error": "unknown status"}
+    # His own edit on the phone is his words, so only the marks rule applies
+    # (2026-12-13 audit: a message with an em dash was accepted).
+    if isinstance(body.get("draft_text"), str):
+        bad = dm_gate.rule_no_machine_marks(body["draft_text"], "Your edit")
+        if bad:
+            return 400, {"error": bad[0]}
     with LOCK:
         leads = load_dm_leads()
         lead = next((l for l in leads if l.get("id") == lid), None)
@@ -1477,6 +1491,12 @@ def dm_update(body):
         # the short ask-first versions on the card; turning it off waits for the PDF.
         if isinstance(body.get("use_ask"), bool) and lead.get("needs_report"):
             if body["use_ask"] and lead.get("ask_variants"):
+                # Claude's ask-first versions become sendable here, so the
+                # checker's PASS must be on them (2026-12-13).
+                bad = [p for v in lead["ask_variants"] for p in dm_gate.rule_checked(v, lead)]
+                if bad:
+                    return 409, {"error": "These versions were never passed by the checker. Use Save + rewrite "
+                                          "to get checked ones. " + bad[0]}
                 lead["variants"] = [dict(v) for v in lead["ask_variants"]]
                 lead["ask_on"] = True
             else:
@@ -1520,7 +1540,11 @@ def dm_update(body):
                 else:
                     for k in ("needs_report", "ask_on"):
                         lead.pop(k, None)
-                    lead["variants"] = lead.pop("light_variants", None) or []
+                    back = lead.pop("light_variants", None) or []
+                    # Put aside versions come back only with the checker's PASS (2026-12-13).
+                    if any(dm_gate.rule_checked(v, lead) for v in back):
+                        lead["light_variants"], back = back, []
+                    lead["variants"] = back
                     if not lead["variants"]:
                         lead["needs_message"] = True
                 lead["variant_index"] = 0
@@ -2274,106 +2298,263 @@ def dm_payload_for_write(job):
             "write_to": "/agent/job/%s/dmwrite" % job["id"]}
 
 
+def _gate_vlist(raw, default_label):
+    """Message versions as stored: label, text, and the gate's fields (the
+    reference message it was built from, the checker's stamp)."""
+    out = []
+    for v in raw or []:
+        if not isinstance(v, dict) or not str(v.get("text") or "").strip():
+            continue
+        row = {"label": str(v.get("label") or default_label)[:40], "text": str(v.get("text"))[:DM_TEXT_MAX]}
+        if str(v.get("reference") or "").strip():
+            row["reference"] = str(v["reference"])[:4000]
+        if isinstance(v.get("check"), dict):
+            row["check"] = {k: str(v["check"].get(k) or "")[:300] for k in ("verdict", "sha", "ts", "job", "rule", "why")}
+        if isinstance(v.get("hand"), dict):
+            row["hand"] = dict(v["hand"])
+        out.append(row)
+    return out
+
+
+def gate_ctx(leads=None):
+    t = _load(DM_TOUCHED_FILE, "touched")
+    return dm_gate.Context(load_dm_leads() if leads is None else leads, _load(DM_SENDS_FILE, "sends"),
+                           t if isinstance(t, dict) else {}, load_dm_campaigns(), load_dm_templates())
+
+
+GATE_FIX = ("Nothing was saved. Fix every problem listed and POST the whole batch again. The gate is the "
+            "server's, not a suggestion: dashes, repeated openers, people already messaged, a missing or "
+            "made-up reference, and drafts with no separate check never become sendable.")
+
+
+def apply_written(lead, it, job):
+    """One written item, already gated (and checked when it carries text),
+    put on the card the way the phone expects. Returns 1 when a sendable
+    message set landed."""
+    written = 0
+    variants = _gate_vlist(it.get("variants"), "Message")
+    if it.get("flag"):
+        lead["flag"] = "; ".join(x for x in (lead.get("flag"), str(it["flag"])[:300]) if x)
+    # What this run did for this person, shown on their card.
+    why = str(it.get("not_a_fit") or it.get("no_followup") or it.get("flag") or "")[:300]
+    got = bool(variants or it.get("ask_variants") or it.get("followup_variants"))
+    lead["last_write"] = {"ts": now_str(), "job": job["id"], "result": "written" if got else
+                          "not_a_fit" if it.get("not_a_fit") else "nothing", "why": why}
+    if job["payload"].get("followup"):
+        fu = _gate_vlist(it.get("followup_variants") or it.get("variants"), "Follow-up")
+        if fu and lead.get("status") == "sent":
+            lead["followup_variants"] = fu[:3]
+            written = 1
+        if it.get("no_followup"):
+            lead["no_followup"] = str(it["no_followup"])[:200]
+        lead.pop("writing_job", None)
+        lead["updated_ts"] = now_str()
+        return written
+    if it.get("not_a_fit") and lead.get("status") == "ready":
+        # The ICP gate: no message for someone outside the campaign's ICP.
+        # Lands in Done with Claude's reason; "Back" in the app undoes it.
+        lead["status"] = "skipped"
+        lead["skip_reason"] = ("Not a fit (Claude): " + str(it["not_a_fit"]))[:200]
+        lead["not_fit_ts"] = now_str()
+        lead.pop("needs_message", None)
+        lead.pop("writing_job", None)
+        lead["updated_ts"] = now_str()
+        return written
+    if it.get("needs_report") and lead.get("status") == "ready":
+        # A real buyer with no report yet. Operator, 2026-10-16: the
+        # no-PDF versions (Charlie / Casual, from a real ChatGPT answer)
+        # go straight on the card; the report gets made if they say yes.
+        ask = _gate_vlist(it.get("ask_variants"), "Ask first")
+        lead["needs_report"] = True
+        lead["ask_variants"] = ask[:3]
+        if ask:
+            lead["variants"] = [dict(v) for v in ask[:3]]
+            lead["ask_on"] = True
+            lead["variant_index"] = 0
+        elif not lead.get("ask_on"):
+            lead["variants"] = []
+        lead.pop("needs_message", None)
+        lead.pop("fix_note", None)
+        lead.pop("previous_text", None)
+        written = 1
+    elif (variants and lead.get("status") == "ready" and lead.get("icp") not in ("light", "watch")
+            and all(v["label"] in light_labels(lead) for v in variants)):
+        # The Non-ICP notes (Try it, Your take, Can I) written for a
+        # buyer. A buyer gets the Charlie or Casual message from real
+        # research, or nothing yet (operator, 2026-10-17). Kept aside.
+        lead["light_variants"] = variants[:4]
+        lead["needs_report"] = True
+        lead["flag"] = "; ".join(x for x in (lead.get("flag"), "Claude wrote the Non-ICP notes for a buyer. "
+                                             "Needs real research for the Charlie or Casual message.") if x)
+        lead.pop("needs_message", None)
+    elif variants and lead.get("status") == "ready":
+        new = variants[:4]
+        # The full set arrived (the report is made). He wants a no-PDF
+        # version on the card too, so keep one if the new set has none.
+        if lead.get("attachments") and not any("no pdf" in str(v.get("label") or "").lower() for v in new):
+            keep = [dict(v) for v in lead.get("variants") or [] if "no pdf" in str(v.get("label") or "").lower()]
+            if not keep:
+                keep = [dict(v, label=(str(v.get("label") or "Ask first") + ", no PDF")[:60])
+                        for v in lead.get("ask_variants") or [] if str(v.get("text") or "").strip()]
+            new = new + keep[:2]
+        lead["variants"] = new
+        # Nothing is pending any more.
+        if lead.get("attachments"):
+            for k in ("needs_report", "ask_variants", "ask_on"):
+                lead.pop(k, None)
+        # Not our buyer gets one of the three notes at random (operator,
+        # 2026-10-16), so the set gets tested evenly.
+        lead["variant_index"] = secrets.randbelow(len(new)) if lead.get("icp") == "light" and new else 0
+        lead.pop("needs_message", None)
+        lead.pop("draft_text", None)
+        lead.pop("fix_note", None)
+        lead.pop("previous_text", None)
+        lead["written_ts"] = now_str()
+        written = 1
+    lead.pop("writing_job", None)
+    lead["updated_ts"] = now_str()
+    lead.pop("writing_job", None)
+    lead["updated_ts"] = now_str()
+    return written
+
+
 def agent_write_dm(job, body):
+    """Write with Claude posts here. Every written draft goes through the
+    gate (dm_gate.py) first, and nothing is saved when one fails. Drafts that
+    pass are held as `pending_check`, not sendable, until the separate checker
+    posts its verdict to /agent/job/<id>/check (2026-12-13)."""
     items = body.get("items")
     if not isinstance(items, list):
         return 400, {"error": "items list required"}
     allowed = set(job["payload"].get("lead_ids") or [])
-    written = 0
+    followup = bool(job["payload"].get("followup"))
+    written = held = 0
     with LOCK:
         leads = load_dm_leads()
         by_id = {l["id"]: l for l in leads}
-        for it in items:
-            lead = by_id.get(it.get("id")) if isinstance(it, dict) else None
-            if not lead or lead["id"] not in allowed:
-                continue
-            variants = [{"label": str(v.get("label") or "Message")[:40], "text": str(v.get("text"))[:DM_TEXT_MAX]}
-                        for v in (it.get("variants") or []) if isinstance(v, dict) and str(v.get("text") or "").strip()]
-            if it.get("flag"):
-                lead["flag"] = "; ".join(x for x in (lead.get("flag"), str(it["flag"])[:300]) if x)
-            # What this run did for this person, shown on their card.
-            why = str(it.get("not_a_fit") or it.get("no_followup") or it.get("flag") or "")[:300]
-            got = bool(variants or it.get("ask_variants") or it.get("followup_variants"))
-            lead["last_write"] = {"ts": now_str(), "job": job["id"], "result": "written" if got else
-                                  "not_a_fit" if it.get("not_a_fit") else "nothing", "why": why}
-            if job["payload"].get("followup"):
-                fu = [{"label": str(v.get("label") or "Follow-up")[:40], "text": str(v.get("text"))[:DM_TEXT_MAX]}
-                      for v in (it.get("followup_variants") or it.get("variants") or [])
-                      if isinstance(v, dict) and str(v.get("text") or "").strip()]
-                if fu and lead.get("status") == "sent":
-                    lead["followup_variants"] = fu[:3]
-                    written += 1
-                if it.get("no_followup"):
-                    lead["no_followup"] = str(it["no_followup"])[:200]
-                lead.pop("writing_job", None)
+        mine = [(by_id[it["id"]], it) for it in items if isinstance(it, dict) and it.get("id") in by_id
+                and it["id"] in allowed]
+        problems = dm_gate.gate_written([(l, it) for l, it in mine if dm_gate.drafts_of(it)], gate_ctx(leads),
+                                        mode="followup" if followup else "first")
+        if problems:
+            log("dm gate refused %s: %d problems" % (job["id"], len(problems)))
+            return 422, {"error": "refused by the message gate", "problems": problems, "fix": GATE_FIX}
+        for lead, it in mine:
+            if dm_gate.drafts_of(it):
+                keep = {k: it[k] for k in ("id", "flag", "needs_report") if it.get(k)}
+                for f in ("variants", "ask_variants", "followup_variants"):
+                    if it.get(f):
+                        keep[f] = [{k: v[k] for k in ("label", "text", "reference") if v.get(k)}
+                                   for v in _gate_vlist(it.get(f), "Message")]
+                lead["pending_check"] = {"job": job["id"], "ts": now_str(), "mode": "followup" if followup else "first",
+                                         "item": keep}
+                lead["last_write"] = {"ts": now_str(), "job": job["id"], "result": "waiting for check",
+                                      "why": "written; the separate checker has not passed it yet"}
                 lead["updated_ts"] = now_str()
-                continue
-            if it.get("not_a_fit") and lead.get("status") == "ready":
-                # The ICP gate: no message for someone outside the campaign's ICP.
-                # Lands in Done with Claude's reason; "Back" in the app undoes it.
-                lead["status"] = "skipped"
-                lead["skip_reason"] = ("Not a fit (Claude): " + str(it["not_a_fit"]))[:200]
-                lead["not_fit_ts"] = now_str()
-                lead.pop("needs_message", None)
-                lead.pop("writing_job", None)
-                lead["updated_ts"] = now_str()
-                continue
-            if it.get("needs_report") and lead.get("status") == "ready":
-                # A real buyer with no report yet. Operator, 2026-10-16: the
-                # no-PDF versions (Charlie / Casual, from a real ChatGPT answer)
-                # go straight on the card; the report gets made if they say yes.
-                ask = [{"label": str(v.get("label") or "Ask first")[:40], "text": str(v.get("text"))[:DM_TEXT_MAX]}
-                       for v in (it.get("ask_variants") or []) if isinstance(v, dict) and str(v.get("text") or "").strip()]
-                lead["needs_report"] = True
-                lead["ask_variants"] = ask[:3]
-                if ask:
-                    lead["variants"] = [dict(v) for v in ask[:3]]
-                    lead["ask_on"] = True
-                    lead["variant_index"] = 0
-                elif not lead.get("ask_on"):
-                    lead["variants"] = []
-                lead.pop("needs_message", None)
-                lead.pop("fix_note", None)
-                lead.pop("previous_text", None)
-                written += 1
-            elif (variants and lead.get("status") == "ready" and lead.get("icp") not in ("light", "watch")
-                    and all(v["label"] in light_labels(lead) for v in variants)):
-                # The Non-ICP notes (Try it, Your take, Can I) written for a
-                # buyer. A buyer gets the Charlie or Casual message from real
-                # research, or nothing yet (operator, 2026-10-17). Kept aside.
-                lead["light_variants"] = variants[:4]
-                lead["needs_report"] = True
-                lead["flag"] = "; ".join(x for x in (lead.get("flag"), "Claude wrote the Non-ICP notes for a buyer. "
-                                                     "Needs real research for the Charlie or Casual message.") if x)
-                lead.pop("needs_message", None)
-            elif variants and lead.get("status") == "ready":
-                new = variants[:4]
-                # The full set arrived (the report is made). He wants a no-PDF
-                # version on the card too, so keep one if the new set has none.
-                if lead.get("attachments") and not any("no pdf" in str(v.get("label") or "").lower() for v in new):
-                    keep = [dict(v) for v in lead.get("variants") or [] if "no pdf" in str(v.get("label") or "").lower()]
-                    if not keep:
-                        keep = [dict(v, label=(str(v.get("label") or "Ask first") + ", no PDF")[:60])
-                                for v in lead.get("ask_variants") or [] if str(v.get("text") or "").strip()]
-                    new = new + keep[:2]
-                lead["variants"] = new
-                # Nothing is pending any more.
-                if lead.get("attachments"):
-                    for k in ("needs_report", "ask_variants", "ask_on"):
-                        lead.pop(k, None)
-                # Not our buyer gets one of the three notes at random (operator,
-                # 2026-10-16), so the set gets tested evenly.
-                lead["variant_index"] = secrets.randbelow(len(new)) if lead.get("icp") == "light" and new else 0
-                lead.pop("needs_message", None)
-                lead.pop("draft_text", None)
-                lead.pop("fix_note", None)
-                lead.pop("previous_text", None)
-                lead["written_ts"] = now_str()
-                written += 1
-            lead.pop("writing_job", None)
-            lead["updated_ts"] = now_str()
+                held += 1
+            else:
+                written += apply_written(lead, it, job)
         save_dm_leads(leads)
-    return 200, {"ok": True, "written": written}
+    return 200, {"ok": True, "written": written, "held_for_check": held,
+                 "next": ("Run the checker as a separate agent: it reads routine/DM-CHECKER.md from the private "
+                          "rules, GETs /agent/job/%s/check for the drafts and a check token, and POSTs its verdicts "
+                          "there. Only drafts it passes become sendable." % job["id"]) if held else ""}
+
+
+def dm_check_payload(job):
+    """The blind view for the separate checker: the drafts, the facts about each
+    person and the campaign rules, and a fresh check token. Not the writer's
+    flags, notes or reasoning."""
+    token = secrets.token_urlsafe(24)
+    update_job(job["id"], check_token_hash=token_hash(token), check_issued=now_str())
+    camps = load_dm_campaigns()
+    rows, used = [], set()
+    for l in load_dm_leads():
+        pc = l.get("pending_check") or {}
+        if pc.get("job") != job["id"]:
+            continue
+        used.add(l.get("campaign"))
+        facts = {k: l[k] for k in ("id", "channel", "campaign", "name", "product", "site", "headline", "tagline",
+                                  "icp", "reply_text", "sent_text", "bumps", "research") if l.get(k)}
+        sc = l.get("site_check") or {}
+        facts["site_check"] = {k: sc[k] for k in ("loads", "title", "description", "h1", "prices_seen",
+                                                 "product_named_on_site") if k in sc}
+        drafts = []
+        for f in ("variants", "ask_variants", "followup_variants"):
+            for v in pc["item"].get(f) or []:
+                drafts.append({"field": f, "label": v.get("label"), "text": v.get("text"),
+                               "reference": v.get("reference")})
+        rows.append({"lead": facts, "mode": pc.get("mode"), "drafts": drafts})
+    return {"job_id": job["id"], "check_token": token,
+            "prompt": "routine/DM-CHECKER.md in the private rules (GET /agent/job/%s/file?path=routine/DM-CHECKER.md)"
+                      % job["id"],
+            "campaign_rules": {c: (camps.get(c) or {}).get("rules") for c in used if c in camps},
+            "to_check": rows,
+            "post_to": "/agent/job/%s/check" % job["id"],
+            "post_shape": {"check_token": "<this token>", "verdicts": [
+                {"id": "<lead id>", "label": "<label>", "text": "<the draft, copied exactly>",
+                 "verdict": "PASS or FAIL", "rule": "<rule number when FAIL>", "why": "<one line>"}]}}
+
+
+def agent_check_dm(job, body):
+    """The separate checker's verdicts. A lead's drafts become sendable only
+    when every one of them has a PASS for its exact text; any FAIL sends the
+    person back to be rewritten (the reason goes on the card)."""
+    tok = str(body.get("check_token") or "")
+    if not job.get("check_token_hash") or not hmac.compare_digest(token_hash(tok), job["check_token_hash"]):
+        return 403, {"error": "check_token missing or wrong: the checker GETs /agent/job/%s/check first and "
+                              "posts with the token it got; the writer never posts verdicts" % job["id"]}
+    verdicts = [v for v in body.get("verdicts") or [] if isinstance(v, dict)]
+    if not verdicts:
+        return 400, {"error": "verdicts list required"}
+    got = {}
+    for v in verdicts:
+        got[(str(v.get("id") or ""), str(v.get("text") or "").strip())] = v
+    passed, failed, missing = [], [], []
+    with LOCK:
+        leads = load_dm_leads()
+        ctx = gate_ctx(leads)
+        for lead in leads:
+            pc = lead.get("pending_check") or {}
+            if pc.get("job") != job["id"]:
+                continue
+            if not any(k[0] == lead["id"] for k in got):
+                continue
+            item = pc["item"]
+            seen = [(d, got.get((lead["id"], str(d.get("text") or "").strip()))) for d in dm_gate.drafts_of(item)]
+            lack = [d.get("label") for d, v in seen if not v]
+            if lack:
+                missing.append("%s: no verdict for the exact text of %s (copy each draft exactly)" % (
+                    lead["id"], ", ".join(str(x) for x in lack)))
+                continue
+            bad = [(d, v) for d, v in seen if str(v.get("verdict") or "").upper() != "PASS"]
+            if bad:
+                why = "; ".join("%s: rule %s, %s" % (d.get("label"), v.get("rule") or "?", str(v.get("why") or "")[:160])
+                                for d, v in bad)
+                lead.pop("pending_check", None)
+                lead["last_write"] = {"ts": now_str(), "job": job["id"], "result": "checker failed", "why": why[:300]}
+                lead["needs_message"] = True
+                lead["updated_ts"] = now_str()
+                failed.append("%s: %s" % (lead["id"], why))
+                continue
+            for d, v in seen:
+                d["check"] = {"verdict": "PASS", "sha": dm_gate.text_sha(d.get("text")), "ts": now_str(),
+                              "job": job["id"], "why": str(v.get("why") or "")[:300]}
+            again = dm_gate.gate_written([(lead, item)], ctx, mode=pc.get("mode") or "first", need_check=True)
+            lead.pop("pending_check", None)
+            if again:
+                lead["needs_message"] = True
+                lead["last_write"] = {"ts": now_str(), "job": job["id"], "result": "gate failed", "why": "; ".join(again)[:300]}
+                failed.append("%s: %s" % (lead["id"], "; ".join(again)))
+                continue
+            apply_written(lead, item, job)
+            passed.append(lead["id"])
+        save_dm_leads(leads)
+    if passed:
+        PEER_WAKE.set()
+    return 200, {"ok": True, "passed": passed, "failed": failed, "missing": missing,
+                 "next": "Rewrite each failed person from scratch, POST to dmwrite again, then a NEW checker run."
+                         if failed else ""}
 
 
 def dm_connect_pause(body):
@@ -2575,6 +2756,8 @@ WORKSPACE_DIR = env("SIDEKICK_WORKSPACE") or os.path.dirname(os.path.dirname(REP
 # served path -> where it comes from in the workspace (only present on the Mac)
 PRIVATE_SOURCES = {
     "routine/ROUTINE.md": "tools/x-sidekick/routine/ROUTINE.private.md",
+    # The blind checker every DM draft passes before it can be sent (2026-12-13).
+    "routine/DM-CHECKER.md": "tools/x-sidekick/routine/DM-CHECKER.private.md",
     "knowledge/guides/skill-x-reply-writer-guide.md": "guides/skill-x-reply-writer-guide.md",
     "knowledge/projects/SupaCite/twitter-format-research/REPLY-POST-TYPES.md":
         "projects/SupaCite/twitter-format-research/REPLY-POST-TYPES.md",
@@ -5071,7 +5254,7 @@ class AppHandler(BaseHandler):
     # ---- Claude callbacks (per-job token)
     def _agent(self, method, path):
         REQ.account = None      # Claude's calls work from the job's own account, never a leftover
-        m = re.match(r"^/agent/job/(job_[a-f0-9]{10})(?:/(drafts|scout|leads|dmwrite|ask|done|rules|file))?$", path)
+        m = re.match(r"^/agent/job/(job_[a-f0-9]{10})(?:/(drafts|scout|leads|dmwrite|check|ask|done|rules|file))?$", path)
         am = re.match(r"^/agent/armory/(job_[a-f0-9]{10})(/twitter/[a-z/]+)$", path)
         job_id = (m or am).group(1) if (m or am) else None
         job = get_job(job_id) if job_id else None
@@ -5101,6 +5284,8 @@ class AppHandler(BaseHandler):
                 rel = (parse_qs(urlparse(self.path).query).get("path") or [""])[0]
                 doc = private_read(rel)
                 return self._json(200 if doc else 404, doc or {"error": "no such file"})
+            if method == "GET" and action == "check" and job["kind"] == "dmwrite":
+                return self._json(200, dm_check_payload(job))
             if method == "GET" and not action:
                 if job["status"] == "fired":
                     update_job(job["id"], status="working")
@@ -5118,6 +5303,8 @@ class AppHandler(BaseHandler):
                 return self._json(*agent_write_dm(job, body))
             if action == "ask" and job["kind"] == "dmwrite":
                 return self._json(*agent_ask(job, body))
+            if action == "check" and job["kind"] == "dmwrite":
+                return self._json(*agent_check_dm(job, body))
             if action == "done":
                 if job["kind"] == "draft":
                     with LOCK:  # release anything Claude did not write back
@@ -5136,6 +5323,14 @@ class AppHandler(BaseHandler):
                         for l in leads:
                             if l.get("writing_job") == job["id"]:
                                 l.pop("writing_job", None)
+                            # Written but never passed by the checker: it never becomes sendable.
+                            if (l.get("pending_check") or {}).get("job") == job["id"]:
+                                l.pop("pending_check", None)
+                                l["needs_message"] = True
+                                l["last_write"] = {"ts": now_str(), "job": job["id"], "result": "not checked",
+                                                   "why": "Written, but the separate checker never passed it, so it was not saved."}
+                                l["updated_ts"] = now_str()
+                                continue
                             # A buyer still waiting on the report goes back to their card.
                             if l.get("id") in ids and l.get("needs_report") and not l.get("variants"):
                                 l.pop("needs_message", None)

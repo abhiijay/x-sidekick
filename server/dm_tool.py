@@ -13,6 +13,17 @@ and runs this. It never sends a message; it only edits JSON files.
   python3 dm_tool.py [--data DIR] retire --batch "LABEL" [--dry-run]
   python3 dm_tool.py [--data DIR] campaign CAMPAIGN.json      rules for Find more + Write with Claude
   python3 dm_tool.py [--data DIR] touched TOUCHED.json        people already contacted (merge)
+  python3 dm_tool.py [--data DIR] gate BATCH.json [--check FILE]   the message gate, nothing loaded
+  python3 dm_tool.py [--data DIR] report [--all]              read-only: what drafts on file would fail
+
+THE MESSAGE GATE (2026-12-13, dm_gate.py). `load` refuses the whole batch when any
+message draft has an em or en dash or curly quotes, more than 2 in 10 people share
+a first word or first three words, the person was already messaged (or, for a new
+person, is on dm-touched.json), a version has no `reference` copied from a real
+reference message in the campaign rules, or a version has no PASS for its exact
+text in BATCH.check.json, written by a separate checker agent with the private
+prompt routine/DM-CHECKER.md. Each version in `variants` is
+{"label", "text", "reference"}. --allow-repeat never lets a message draft through.
 
 DIR defaults to $SIDEKICK_DATA_DIR, then SIDEKICK_DATA_DIR in server/.env, then
 server/data. From the Cowork sandbox, pass --data with the sandbox path of the
@@ -267,6 +278,65 @@ def sender_of(lead):
     return str(lead.get("sender") or "a1").strip().lower()
 
 
+def check_file_for(args):
+    return getattr(args, "check", None) or os.path.splitext(args.file)[0] + ".check.json"
+
+
+def gate_batch(ddir, args, incoming):
+    """Every message draft in the batch through the gate. Needs the separate
+    checker's own verdict file next to the batch (BATCH.check.json, or --check):
+    the drafter cannot pass its own work."""
+    sys.path.insert(0, HERE)
+    import dm_gate
+    ctx = dm_gate.Context.from_dir(ddir)
+    have = {l.get("id") for l in ctx.leads}
+    drafted = [l for l in incoming if (l.get("kind") or "message") == "message"
+               and l.get("status", "ready") == "ready" and l.get("variants")]
+    if not drafted:
+        return []
+    cf = check_file_for(args)
+    problems = []
+    if not os.path.exists(cf):
+        problems.append("no checker file %s: a separate checker agent (not the one that wrote the batch) runs "
+                        "private-rules/routine/DM-CHECKER.md and writes it" % os.path.basename(cf))
+        verdicts = []
+    else:
+        with open(cf, encoding="utf-8") as f:
+            verdicts = json.load(f)
+        if isinstance(verdicts, dict):
+            verdicts = verdicts.get("verdicts") or []
+    dm_gate.stamp_from_verdicts(drafted, verdicts, "file:" + os.path.basename(cf))
+    batch = []
+    for l in drafted:
+        g = dict(l)
+        if args.free_sheet_rows and l.get("sheet_id"):
+            g["free_sheet_row"] = True
+        batch.append((g, l))
+    return problems + dm_gate.gate_written(batch, ctx, mode="first", need_check=True,
+                                           new_ids={l.get("id") for l in drafted if l.get("id") not in have})
+
+
+def cmd_gate(args):
+    """Run the message gate on a batch without loading it."""
+    ddir = data_dir(args.data)
+    with open(args.file, encoding="utf-8") as f:
+        batch = json.load(f)
+    incoming = batch if isinstance(batch, list) else batch.get("leads") or []
+    args.free_sheet_rows = getattr(args, "free_sheet_rows", False)
+    problems = gate_batch(ddir, args, incoming)
+    if problems:
+        sys.exit("gate: %d problems\n  " % len(problems) + "\n  ".join(problems))
+    print("gate: all %d leads pass" % len(incoming))
+
+
+def cmd_report(args):
+    """Read-only: what the drafts already on file would fail."""
+    sys.argv = [sys.argv[0]] + (["--data", args.data] if args.data else []) + ["report"] + (["--all"] if args.all else [])
+    sys.path.insert(0, HERE)
+    import dm_gate
+    dm_gate.main()
+
+
 def cmd_load(args):
     ddir = data_dir(args.data)
     if not os.path.isdir(ddir):
@@ -301,6 +371,10 @@ def cmd_load(args):
         seen_ids.add(lead.get("id"))
     if errs:
         sys.exit("Nothing loaded. Fix these first:\n  " + "\n  ".join(errs))
+    problems = gate_batch(ddir, args, incoming)
+    if problems:
+        sys.exit("Nothing loaded. The message gate refused this batch (dm_gate.py, 2026-12-13):\n  "
+                 + "\n  ".join(problems))
 
     report = {"added": [], "refreshed": [], "kept": [], "repeat": [], "dupe": [], "other": [], "warn": []}
 
@@ -560,6 +634,13 @@ def main():
     p.add_argument("--messages", action="store_true",
                    help="also replace message versions on accepted connections still waiting to be sent")
     p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--check", help="the checker's verdict file (default: BATCH.check.json next to the batch)")
+    p = sub.add_parser("gate", help="run the message gate on a batch without loading it")
+    p.add_argument("file")
+    p.add_argument("--check")
+    p.add_argument("--free-sheet-rows", action="store_true")
+    p = sub.add_parser("report", help="read-only: what the drafts on file would fail")
+    p.add_argument("--all", action="store_true")
     p = sub.add_parser("library")
     p.add_argument("file")
     p = sub.add_parser("export")
@@ -580,7 +661,7 @@ def main():
     args = ap.parse_args()
     {"load": cmd_load, "library": cmd_library, "export": cmd_export,
      "status": cmd_status, "retire": cmd_retire, "campaign": cmd_campaign,
-     "touched": cmd_touched, "reports": cmd_reports}[args.cmd](args)
+     "touched": cmd_touched, "reports": cmd_reports, "gate": cmd_gate, "report": cmd_report}[args.cmd](args)
 
 
 if __name__ == "__main__":
