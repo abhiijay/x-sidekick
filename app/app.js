@@ -1514,6 +1514,7 @@ function takeDm(d) {
   dm.accounts = d.accounts || [];
   dm.home = d.home_account || '';
   dm.tabsBrowser = (d.tabs_browser || 'Google Chrome').replace(/^Google |\s*Browser$/g, '');
+  dm.comments = d.comments || { items: [], goal: 15, posted_today: 0 };
   acctChip();
   dm.sheetOn = !!d.sheet_on;
   dm.checkOn = d.check_on !== false;
@@ -3164,6 +3165,103 @@ function needsBanner(needs) {
   return box;
 }
 
+/* ================= LinkedIn comments =================
+ * Comments written and checked in Cowork wait here, one per post, best kept
+ * to about 15 a day per account. "Open 20" opens the next 20 posts as tabs in
+ * the Mac browser with each comment in the link; the LinkedIn comment filler
+ * add-on types it into the comment box. Nothing posts: he presses Post there,
+ * then ticks Posted here. An edit made here is what gets typed in. */
+const cm = { seg: LS.get('cm_seg', 'todo'), batch: null };
+function commentsTodo() { return ((dm.comments && dm.comments.items) || []).filter((c) => c.status === 'ready'); }
+function commentText(c) { const e = LS.get('cedit_' + c.id, ''); return (e && e.trim()) ? e : c.comment; }
+function commentsView(nodes) {
+  const all = (dm.comments && dm.comments.items) || [];
+  const todo = commentsTodo().sort((a, b) => (b.post_date || '').localeCompare(a.post_date || ''));
+  const posted = all.filter((c) => c.status === 'posted').sort((a, b) => (b.posted_ts || '').localeCompare(a.posted_ts || ''));
+  const skipped = all.filter((c) => c.status === 'skipped');
+  const goal = (dm.comments && dm.comments.goal) || 15;
+  const today = (dm.comments && dm.comments.posted_today) || 0;
+  nodes.push(drawGoals([['Comments today', today, goal]]));
+  const row = el('div', { class: 'li-status' });
+  row.append(el('span', { class: 'pill-chip' + (today >= goal ? ' warn' : ''), text: 'About ' + goal + ' a day' + (today >= goal ? ' · reached' : '') }));
+  row.append(el('button', { class: 'pill-chip accent', title: 'Open the next 20 posts as tabs in ' + (dm.tabsBrowser || 'Chrome') + ' on the Mac, each with its comment typed in',
+    onclick: () => openCommentTabs(todo.slice(0, 20)), text: 'Open 20 in ' + (dm.tabsBrowser || 'Chrome') }));
+  nodes.push(row);
+  if (cm.batch) nodes.push(...commentBatchStrip());
+  if (today >= goal) nodes.push(el('div', { class: 'li-warn', text: "That's " + today + ' comments today. The rest keep for tomorrow.' }));
+  nodes.push(segBar([['todo', 'To post'], ['posted', 'Posted'], ['skipped', 'Skipped']], cm.seg,
+    { todo: todo.length, posted: posted.length, skipped: skipped.length },
+    (k) => { cm.seg = k; LS.set('cm_seg', k); renderDm('linkedin'); }));
+  if (cm.seg === 'posted') { nodes.push(...(posted.length ? posted.map(commentDoneRow) : [el('div', { class: 'empty', text: 'Posted comments land here.' })])); return; }
+  if (cm.seg === 'skipped') { nodes.push(...(skipped.length ? skipped.map(commentDoneRow) : [el('div', { class: 'empty', text: 'Skipped comments land here.' })])); return; }
+  nodes.push(el('p', { class: 'hint', text: 'Open 20, then in each tab check the comment and press Post. Come back and tick Posted. If a box comes up empty, use Copy.' }));
+  if (!todo.length) nodes.push(el('div', { class: 'empty', text: dm.loaded ? 'No comments waiting. Ask Claude in Cowork for the next batch.' : 'Loading…' }));
+  todo.forEach((c) => nodes.push(commentCard(c)));
+}
+function commentCard(c) {
+  const ta = el('textarea', { class: 'tell-box', rows: 4 });
+  ta.value = commentText(c);
+  ta.addEventListener('input', () => LS.set('cedit_' + c.id, ta.value.trim() === c.comment.trim() ? '' : ta.value));
+  const post = el('details', { class: 'cm-post' }, el('summary', { text: 'Their post' }), el('div', { class: 'cm-post-text', text: c.post_text || '' }));
+  return el('div', { class: 'card cm-card' + (c.opened_ts ? ' opened' : '') },
+    el('div', { class: 'cm-top' }, el('b', { text: c.name || 'LinkedIn post' }),
+      el('span', { class: 'muted small', text: ' ' + [c.product, c.post_date, c.opened_ts ? 'opened ' + agoText(c.opened_ts) : ''].filter(Boolean).join(' · ') })),
+    post, ta,
+    el('div', { class: 'card-foot' },
+      el('button', { class: 'btn sm', text: 'Copy', onclick: async () => { const ok = await copy(ta.value); toast(ok ? 'Copied' : 'Copy failed', !ok); } }),
+      el('button', { class: 'btn sm', text: 'Open post', onclick: () => openCommentTabs([c]) }),
+      el('button', { class: 'btn sm ok', text: '✓ Posted', onclick: () => commentStatus(c, 'posted') }),
+      el('button', { class: 'btn sm ghost', text: 'Skip', onclick: () => commentStatus(c, 'skipped') })));
+}
+function commentDoneRow(c) {
+  return el('div', { class: 'card cm-card done' },
+    el('div', { class: 'cm-top' }, el('b', { text: c.name || 'LinkedIn post' }),
+      el('span', { class: 'muted small', text: ' ' + [c.product, c.status === 'posted' ? 'posted ' + agoText(c.posted_ts) : 'skipped'].filter(Boolean).join(' · ') }),
+      el('span', { class: 'spacer' }),
+      el('button', { class: 'btn sm ghost', text: 'Undo', onclick: () => commentStatus(c, 'ready') })),
+    el('div', { class: 'muted small', text: c.posted_text || c.comment }));
+}
+async function commentStatus(c, status, quiet) {
+  try {
+    const r = await api('/api/comments/update', { id: c.id, status, text: status === 'posted' ? commentText(c) : undefined });
+    dm.comments = r.comments;
+    if (status === 'posted') LS.set('cedit_' + c.id, '');
+    if (!quiet) { renderDm('linkedin'); toast(status === 'posted' ? 'Posted: ' + (c.name || '') : status === 'skipped' ? 'Skipped' : 'Back on the list'); }
+    return true;
+  } catch (e) { if (!quiet) toast(e.message, true); return false; }
+}
+async function openCommentTabs(list) {
+  if (!list.length) return toast('No comments waiting', true);
+  try {
+    const r = await api('/api/comments/open-tabs', { items: list.map((c) => ({ id: c.id, text: commentText(c) })) });
+    if (list.length > 1) cm.batch = list.map((c) => c.id);
+    await refresh();
+    renderDm('linkedin');
+    toast(r.waiting ? r.opened + ' tabs open when you switch to ' + r.browser + ' on the Mac'
+      : 'Opening ' + r.opened + ' posts in ' + r.browser + (r.opened > 1 ? ', about ' + Math.ceil(r.seconds / 60) + ' min' : ''));
+  } catch (e) { toast(e.message, true); }
+}
+function commentBatchStrip() {
+  const items = (dm.comments && dm.comments.items) || [];
+  const left = cm.batch.map((id) => items.find((c) => c.id === id)).filter((c) => c && c.status === 'ready');
+  if (!left.length) { cm.batch = null; return []; }
+  const clear = el('button', { class: 'pill-chip', text: 'Clear', onclick: () => { cm.batch = null; renderDm('linkedin'); } });
+  const box = el('div', { class: 'tab-batch' },
+    el('div', { class: 'tab-batch-head' }, el('span', { text: 'Opened ' + cm.batch.length + ' posts in ' + (dm.tabsBrowser || 'Chrome') + ' with the comment typed in. Check it, press Post there, then Posted here.' }),
+      el('button', { class: 'pill-chip accent', text: 'All ' + left.length + ' posted', onclick: async () => {
+        let n = 0;
+        for (const c of left) if (await commentStatus(c, 'posted', true)) n++;
+        cm.batch = null; renderDm('linkedin'); toast(n + ' marked posted');
+      } }), clear));
+  for (const c of left) {
+    box.append(el('div', { class: 'tab-batch-row' },
+      el('span', { class: 'tb-who' }, el('b', { text: c.name || 'LinkedIn post' }), el('span', { class: 'muted', text: ' ' + (c.product || '') })),
+      el('button', { class: 'pill-chip', text: 'Copy', onclick: async () => { const ok = await copy(commentText(c)); toast(ok ? 'Copied the comment for ' + (c.name || 'them') : 'Copy failed', !ok); } }),
+      el('button', { class: 'pill-chip accent', text: '✓ Posted', onclick: () => commentStatus(c, 'posted') })));
+  }
+  return [box];
+}
+
 function renderLinkedIn(root) {
   const ch = 'linkedin';
   const mode = modeOf(ch);
@@ -3171,11 +3269,14 @@ function renderLinkedIn(root) {
   const nodes = [goalBars(ch)];
   const nConnect = all.filter((l) => kindOf(l) === 'connect' && l.status === 'ready').length;
   const nMessage = all.filter((l) => kindOf(l) === 'message' && l.status === 'ready' && !l.needs_message).length;
+  const nComment = commentsTodo().length;
+  const shown = dm.mode.linkedin === 'comment' ? 'comment' : mode;
   nodes.push(el('div', { class: 'modes' },
-    ...[['connect', 'Connect', nConnect], ['message', 'Message', nMessage]].map(([m, label, n]) =>
-      el('button', { class: 'mode' + (mode === m ? ' on' : ''), onclick: () => {
+    ...[['connect', 'Connect', nConnect], ['message', 'Message', nMessage], ['comment', 'Comment', nComment]].map(([m, label, n]) =>
+      el('button', { class: 'mode' + (shown === m ? ' on' : ''), onclick: () => {
         dm.mode.linkedin = m; LS.set('dmmode_linkedin', m); li.q = ''; renderDm(ch); dmTicker(); window.scrollTo(0, 0);
       } }, label, n ? el('b', { text: ' ' + n }) : null))));
+  if (shown === 'comment') { setDmActions(null); commentsView(nodes); root.replaceChildren(...nodes); return; }
   nodes.push(...liStatus(mode));
 
   const mine = all.filter((l) => kindOf(l) === mode);

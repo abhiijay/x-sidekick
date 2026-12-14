@@ -672,3 +672,12 @@ body.with-actionbar:has(.rp-preview.away) { padding-bottom: calc(var(--tabbar) +
 .focus-card.rp .draft-foot { flex-wrap: nowrap; gap: 6px; margin-top: 10px; }
 .focus-card.rp .draft-foot .btn.sm { flex: none; width: auto; padding: 5px 12px; font-size: 13px; border-radius: 9px; }
 .focus-card.rp .draft-foot .link.why { flex: none; white-space: nowrap; }
+
+/* LinkedIn comments */
+.cm-card .cm-top { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
+.cm-card .cm-top .spacer { flex: 1; }
+.cm-card .cm-post { margin: 4px 0 10px; font-size: 14px; color: var(--muted); }
+.cm-card .cm-post summary { cursor: pointer; }
+.cm-card .cm-post-text { white-space: pre-wrap; margin-top: 6px; }
+.cm-card.opened { border-left: 3px solid var(--accent-text); }
+.cm-card.done { opacity: .75; }

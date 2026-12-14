@@ -901,7 +901,8 @@ def dm_view():
             "templates": load_dm_templates(), "template_slots": list(TEMPLATE_SLOTS),
             "sender": account(), "sheet_on": bool(SHEET_URL and SHEET_TOKEN), "account_stage": account_stage(),
             "accounts": accounts_list(), "home_account": SHEET_SENDER, "tabs_browser": TABS_BROWSER,
-            "check_on": routine_configured() or bool(PEER_URL and ROUTINE_FIRE_URL and ROUTINE_TOKEN)}
+            "check_on": routine_configured() or bool(PEER_URL and ROUTINE_FIRE_URL and ROUTINE_TOKEN),
+            "comments": comments_view()}
 
 
 def version_label(sent_lines):
@@ -1690,6 +1691,10 @@ def dm_open_tabs(body):
     if not urls:
         return 400, {"error": "no LinkedIn profile links in those ids"}
 
+    return 200, queue_tabs(urls)
+
+
+def queue_tabs(urls):
     with TAB_COND:
         queued = {q[0] for q in TAB_QUEUE}
         TAB_QUEUE.extend([u, time.time()] for u in urls if u not in queued)
@@ -1697,8 +1702,101 @@ def dm_open_tabs(body):
             TAB_WORKER.append(threading.Thread(target=tab_worker, daemon=True))
             TAB_WORKER[0].start()
         TAB_COND.notify()
-    return 200, {"opened": len(urls), "browser": TABS_BROWSER, "seconds": 3 * len(urls),
-                 "waiting": not browser_in_front()}
+    return {"opened": len(urls), "browser": TABS_BROWSER, "seconds": 3 * len(urls),
+            "waiting": not browser_in_front()}
+
+
+# ---------------------------------------------------------------- LinkedIn comments
+#
+# Comments written and checked outside the app (loaded with comments_tool.py)
+# wait here, one per post. Open 20 opens each post as a plain tab with the
+# comment in the link's #sk-comment= part; the LinkedIn comment filler add-on
+# types it into the comment box. Nothing presses Post: he does.
+
+COMMENTS_FILE = os.path.join(DATA_DIR, "li-comments.json")
+COMMENT_GOAL = max(1, min(100, int(env("SIDEKICK_COMMENT_GOAL", "15") or 15)))
+COMMENT_STATUSES = ("ready", "posted", "skipped")
+POST_URL_RE = re.compile(r"^https://(www\.)?linkedin\.com/(posts|feed/update)/[^\s\"'#]+$")
+
+
+def load_comments():
+    return _load(COMMENTS_FILE)
+
+
+def save_comments(items):
+    _save(COMMENTS_FILE, items)
+
+
+def comments_view():
+    me = account()
+    mine = [c for c in load_comments() if (c.get("sender") or SHEET_SENDER) == me]
+    today = time.strftime("%Y-%m-%d")
+    out = []
+    for c in mine:
+        if c.get("status") != "ready" and (c.get("updated_ts") or "") < (
+                datetime.now() - timedelta(days=14)).strftime("%Y-%m-%d"):
+            continue
+        out.append({k: (v[:700] if k == "post_text" and isinstance(v, str) else v) for k, v in c.items()})
+    return {"items": out, "goal": COMMENT_GOAL,
+            "posted_today": sum(1 for c in mine if c.get("status") == "posted"
+                                and (c.get("posted_ts") or "").startswith(today))}
+
+
+def comment_update(body):
+    cid = str(body.get("id") or "")
+    new = body.get("status")
+    if new not in COMMENT_STATUSES:
+        return 400, {"error": "status must be ready, posted or skipped"}
+    with LOCK:
+        items = load_comments()
+        c = next((x for x in items if x.get("id") == cid
+                  and (x.get("sender") or SHEET_SENDER) == account()), None)
+        if not c:
+            return 404, {"error": "no such comment"}
+        ts = now_str()
+        c["status"] = new
+        c["updated_ts"] = ts
+        if new == "posted":
+            c["posted_ts"] = ts
+            text = body.get("text")
+            if isinstance(text, str) and text.strip() and text.strip() != (c.get("comment") or "").strip():
+                c["posted_text"] = text.strip()[:DM_TEXT_MAX]
+        else:
+            c.pop("posted_ts", None)
+            c.pop("posted_text", None)
+        if new == "skipped":
+            c["skip_reason"] = str(body.get("reason") or "")[:200]
+        save_comments(items)
+    return 200, {"ok": True, "comments": comments_view()}
+
+
+def comments_open_tabs(body):
+    """Open up to 20 posts as plain tabs, each with its comment in the link.
+
+    Only opens the links; the add-on types the text in, and he presses Post.
+    """
+    items = [it for it in (body.get("items") or []) if isinstance(it, dict) and it.get("id")][:20]
+    if not items:
+        return 400, {"error": "items required"}
+    if sys.platform != "darwin":
+        return 400, {"error": "Opening tabs works only when the server runs on a Mac"}
+    with LOCK:
+        all_items = load_comments()
+        by_id = {c.get("id"): c for c in all_items if (c.get("sender") or SHEET_SENDER) == account()}
+        urls = []
+        ts = now_str()
+        for it in items:
+            c = by_id.get(str(it["id"]))
+            u = str((c or {}).get("post_url") or "")
+            text = str(it.get("text") or (c or {}).get("comment") or "").strip()[:DM_TEXT_MAX]
+            if not c or not POST_URL_RE.match(u) or not text:
+                continue
+            urls.append(u + "#sk-comment=" + urllib.parse.quote(text, safe=""))
+            c["opened_ts"] = ts
+        save_comments(all_items)
+    if not urls:
+        return 400, {"error": "no LinkedIn post links in those ids"}
+    return 200, queue_tabs(urls)
 
 
 def dm_failed(body):
@@ -5183,6 +5281,10 @@ class AppHandler(BaseHandler):
                 return self._json(*dm_import_connections(body))
             if path == "/api/dm/open-tabs":
                 return self._json(*dm_open_tabs(body))
+            if path == "/api/comments/update":
+                return self._json(*comment_update(body))
+            if path == "/api/comments/open-tabs":
+                return self._json(*comments_open_tabs(body))
             if path == "/api/dm/failed":
                 return self._json(*dm_failed(body))
             if path == "/api/sync/get":
