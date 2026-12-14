@@ -64,6 +64,9 @@ def load(a):
             "added_ts": (old or {}).get("added_ts") or now(), "updated_ts": now(),
         }
         if old:
+            if old.get("comment") != text:   # new text: the old tab no longer counts
+                for k in ("opened_ts", "fill_token", "fill_state", "fill_why", "fill_ts"):
+                    old.pop(k, None)
             old.update(row)
             updated += 1
         else:
