@@ -1736,7 +1736,8 @@ def comments_view():
         if c.get("status") != "ready" and (c.get("updated_ts") or "") < (
                 datetime.now() - timedelta(days=14)).strftime("%Y-%m-%d"):
             continue
-        out.append({k: (v[:700] if k == "post_text" and isinstance(v, str) else v) for k, v in c.items()})
+        out.append({k: (v[:700] if k == "post_text" and isinstance(v, str) else v)
+                    for k, v in c.items() if k != "fill_token"})
     return {"items": out, "goal": COMMENT_GOAL,
             "posted_today": sum(1 for c in mine if c.get("status") == "posted"
                                 and (c.get("posted_ts") or "").startswith(today))}
@@ -1770,6 +1771,22 @@ def comment_update(body):
     return 200, {"ok": True, "comments": comments_view()}
 
 
+def comment_filled(body):
+    tok = str(body.get("t") or "")
+    if len(tok) < 12:
+        return 400, {"error": "token required"}
+    with LOCK:
+        items = load_comments()
+        c = next((x for x in items if x.get("fill_token") == tok), None)
+        if not c:
+            return 404, {"error": "unknown token"}
+        c["fill_state"] = "typed" if body.get("ok") else "failed"
+        c["fill_why"] = str(body.get("why") or "")[:300]
+        c["fill_ts"] = now_str()
+        save_comments(items)
+    return 200, {"ok": True}
+
+
 def comments_open_tabs(body):
     """Open up to 20 posts as plain tabs, each with its comment in the link.
 
@@ -1791,8 +1808,13 @@ def comments_open_tabs(body):
             text = str(it.get("text") or (c or {}).get("comment") or "").strip()[:DM_TEXT_MAX]
             if not c or not POST_URL_RE.match(u) or not text:
                 continue
-            urls.append(u + "#sk-comment=" + urllib.parse.quote(text, safe=""))
+            tok = secrets.token_urlsafe(12)
+            urls.append(u + "#sk-comment=" + urllib.parse.quote(text, safe="")
+                        + "&sk-t=" + tok + "&sk-p=" + str(APP_PORT))
             c["opened_ts"] = ts
+            c["fill_token"] = tok
+            for k in ("fill_state", "fill_why", "fill_ts"):
+                c.pop(k, None)
         save_comments(all_items)
     if not urls:
         return 400, {"error": "no LinkedIn post links in those ids"}
@@ -5103,6 +5125,10 @@ class AppHandler(BaseHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
+        if path == "/fill":
+            # The comment filler add-on saying whether it typed a comment in.
+            # No password: it carries the one-off token from that tab's link.
+            return self._json(*comment_filled(self._body() or {}))
         if path.startswith("/api/"):
             return self._api("POST", path)
         if path.startswith("/agent/"):

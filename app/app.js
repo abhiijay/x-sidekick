@@ -3172,6 +3172,22 @@ function needsBanner(needs) {
  * add-on types it into the comment box. Nothing posts: he presses Post there,
  * then ticks Posted here. An edit made here is what gets typed in. */
 const cm = { seg: LS.get('cm_seg', 'todo'), batch: null };
+function fillChip(c) {
+  if (!c.opened_ts) return null;
+  if (c.fill_state === 'typed') return el('span', { class: 'pill-chip ok', text: 'typed in ✓' });
+  if (c.fill_state === 'failed') return el('span', { class: 'pill-chip warn', title: c.fill_why || '', text: 'not typed · use Copy' });
+  return el('span', { class: 'pill-chip', text: 'waiting…' });
+}
+function fillWarning(list) {
+  const opened = list.filter((c) => c.opened_ts);
+  if (!opened.length || !cm.openedAt || Date.now() - cm.openedAt < 75000) return null;
+  if (opened.some((c) => c.fill_state)) {
+    const bad = opened.filter((c) => c.fill_state === 'failed');
+    return bad.length ? el('div', { class: 'li-warn', text: bad.length + ' tabs could not type the comment in: ' + (bad[0].fill_why || '') + ' Use Copy on those.' }) : null;
+  }
+  return el('div', { class: 'li-warn', text: 'No tab has reported back, so the comment filler add-on is not running in this browser. '
+    + 'Open chrome://extensions, turn on Developer mode, Load unpacked, and pick tools/linkedin-comment-filler/extension. Then close those tabs and press Open 20 again.' });
+}
 function commentsTodo() { return ((dm.comments && dm.comments.items) || []).filter((c) => c.status === 'ready'); }
 function commentText(c) { const e = LS.get('cedit_' + c.id, ''); return (e && e.trim()) ? e : c.comment; }
 function commentsView(nodes) {
@@ -3205,7 +3221,8 @@ function commentCard(c) {
   const post = el('details', { class: 'cm-post' }, el('summary', { text: 'Their post' }), el('div', { class: 'cm-post-text', text: c.post_text || '' }));
   return el('div', { class: 'card cm-card' + (c.opened_ts ? ' opened' : '') },
     el('div', { class: 'cm-top' }, el('b', { text: c.name || 'LinkedIn post' }),
-      el('span', { class: 'muted small', text: ' ' + [c.product, c.post_date, c.opened_ts ? 'opened ' + agoText(c.opened_ts) : ''].filter(Boolean).join(' · ') })),
+      el('span', { class: 'muted small', text: ' ' + [c.product, c.post_date, c.opened_ts ? 'opened ' + agoText(c.opened_ts) : ''].filter(Boolean).join(' · ') }),
+      fillChip(c)),
     post, ta,
     el('div', { class: 'card-foot' },
       el('button', { class: 'btn sm', text: 'Copy', onclick: async () => { const ok = await copy(ta.value); toast(ok ? 'Copied' : 'Copy failed', !ok); } }),
@@ -3235,6 +3252,11 @@ async function openCommentTabs(list) {
   try {
     const r = await api('/api/comments/open-tabs', { items: list.map((c) => ({ id: c.id, text: commentText(c) })) });
     if (list.length > 1) cm.batch = list.map((c) => c.id);
+    cm.openedAt = Date.now();
+    // The add-on reports each tab as it types; look again while they open.
+    clearInterval(cm.poll);
+    let n = 0;
+    cm.poll = setInterval(async () => { if (++n > 12) clearInterval(cm.poll); await refresh(); if (dm.mode.linkedin === 'comment' && !typingIn('linkedin')) renderDm('linkedin'); }, 15000);
     await refresh();
     renderDm('linkedin');
     toast(r.waiting ? r.opened + ' tabs open when you switch to ' + r.browser + ' on the Mac'
@@ -3246,6 +3268,7 @@ function commentBatchStrip() {
   const left = cm.batch.map((id) => items.find((c) => c.id === id)).filter((c) => c && c.status === 'ready');
   if (!left.length) { cm.batch = null; return []; }
   const clear = el('button', { class: 'pill-chip', text: 'Clear', onclick: () => { cm.batch = null; renderDm('linkedin'); } });
+  const warn = fillWarning(left);
   const box = el('div', { class: 'tab-batch' },
     el('div', { class: 'tab-batch-head' }, el('span', { text: 'Opened ' + cm.batch.length + ' posts in ' + (dm.tabsBrowser || 'Chrome') + ' with the comment typed in. Check it, press Post there, then Posted here.' }),
       el('button', { class: 'pill-chip accent', text: 'All ' + left.length + ' posted', onclick: async () => {
@@ -3256,10 +3279,11 @@ function commentBatchStrip() {
   for (const c of left) {
     box.append(el('div', { class: 'tab-batch-row' },
       el('span', { class: 'tb-who' }, el('b', { text: c.name || 'LinkedIn post' }), el('span', { class: 'muted', text: ' ' + (c.product || '') })),
+      fillChip(c),
       el('button', { class: 'pill-chip', text: 'Copy', onclick: async () => { const ok = await copy(commentText(c)); toast(ok ? 'Copied the comment for ' + (c.name || 'them') : 'Copy failed', !ok); } }),
       el('button', { class: 'pill-chip accent', text: '✓ Posted', onclick: () => commentStatus(c, 'posted') })));
   }
-  return [box];
+  return warn ? [warn, box] : [box];
 }
 
 function renderLinkedIn(root) {

@@ -2,6 +2,7 @@
 """Load checked LinkedIn comments into a sidekick's Comment list.
 
     python3 comments_tool.py load COMMENTS.json POSTS.json --account a1 [--data DIR]
+    python3 comments_tool.py hold [--keep KEEP.json] [--data DIR]
     python3 comments_tool.py status [--data DIR]
 
 COMMENTS.json: [{"lead_id", "comment"}] written and passed by the comment gate.
@@ -52,7 +53,7 @@ def load(a):
             print("refused (post belongs to %s):" % p["sender"], c["lead_id"])
             continue
         old = by_id.get(c["lead_id"])
-        if old and old.get("status") != "ready":
+        if old and old.get("status") not in ("ready", "held"):
             kept += 1
             continue
         row = {
@@ -71,6 +72,24 @@ def load(a):
             added += 1
     write_items(path, have)
     print("added %d, updated %d, kept as they were %d, refused %d -> %s" % (added, updated, kept, refused, path))
+
+
+def hold(a):
+    """Take waiting comments off the list (status held) except the ids in KEEP.json.
+
+    Used when a batch is being rewritten: the old text must not be opened.
+    `load` puts a held comment back with its new text."""
+    path = os.path.join(a.data, "li-comments.json")
+    keep = {c.get("lead_id") or c.get("id") for c in json.load(open(a.keep, encoding="utf-8"))} if a.keep else set()
+    items = read_items(path)
+    n = 0
+    for c in items:
+        if c.get("status") == "ready" and c.get("id") not in keep:
+            c["status"] = "held"
+            c["updated_ts"] = now()
+            n += 1
+    write_items(path, items)
+    print("held %d, kept %d waiting -> %s" % (n, sum(1 for c in items if c.get("status") == "ready"), path))
 
 
 def status(a):
@@ -92,12 +111,15 @@ def main():
     l.add_argument("--account", required=True)
     l.add_argument("--batch", default=time.strftime("comments %d %b"))
     l.add_argument("--data", default=os.environ.get("SIDEKICK_DATA_DIR") or os.path.join(HERE, "data"))
+    h = sub.add_parser("hold")
+    h.add_argument("--keep", default="")
+    h.add_argument("--data", default=os.environ.get("SIDEKICK_DATA_DIR") or os.path.join(HERE, "data"))
     s = sub.add_parser("status")
     s.add_argument("--data", default=os.environ.get("SIDEKICK_DATA_DIR") or os.path.join(HERE, "data"))
     a = ap.parse_args()
     if not os.path.isdir(a.data):
         sys.exit("no data folder at " + a.data)
-    (load if a.cmd == "load" else status)(a)
+    {"load": load, "hold": hold, "status": status}[a.cmd](a)
 
 
 if __name__ == "__main__":
